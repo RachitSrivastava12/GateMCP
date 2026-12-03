@@ -65,7 +65,22 @@ enum AuditEventType {
   APPROVAL_APPROVED
   APPROVAL_REJECTED
   APPROVAL_EXPIRED
+  /// An execution attempt of an approved call; executionStatus has the outcome.
   APPROVED_CALL_EXECUTED
+  /// An administrator management action; `action` names it.
+  ADMIN_ACTION
+}
+
+/// What happened when an approved call was executed (or why it was not).
+enum ApprovalExecutionOutcome {
+  /// The tool ran and returned a result.
+  SUCCEEDED
+  /// The tool ran and reported an error (isError).
+  TOOL_ERROR
+  /// The call was claimed but provably never sent upstream.
+  NOT_EXECUTED
+  /// The call may or may not have run (dispatched, then the outcome was lost).
+  OUTCOME_UNKNOWN
 }
 
 enum ExecutionStatus {
@@ -167,8 +182,9 @@ model ToolPolicy {
   @@index([serverId])
 }
 
-/// A tool call held for human review. The binding fields (agent, server, tool,
-/// arguments, argumentsHash, expiresAt) are immutable after insert.
+/// A tool call held for human review. The binding fields (agent, agent key,
+/// server, server configuration, tool, tool schema, arguments, argumentsHash,
+/// expiresAt) are immutable after insert.
 model ApprovalRequest {
   id            String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   agentId       String         @db.Uuid
@@ -180,19 +196,36 @@ model ApprovalRequest {
   argumentsHash String         @db.Char(64)
   status        ApprovalStatus @default(PENDING)
   /// After this instant the request can no longer be approved or executed.
+  /// Set from the database clock.
   expiresAt     DateTime       @db.Timestamptz(3)
+
+  /// Hash of the API key that made the request. Only that key may execute it,
+  /// so rotating the key revokes its pending approvals. NULL only for rows
+  /// created before this column existed; those cannot be executed.
+  agentKeyHash     String? @db.Char(64)
+  /// SHA-256 of the server's connection configuration (URL, auth settings,
+  /// encrypted credential) when the request was made.
+  serverConfigHash String? @db.Char(64)
+  /// SHA-256 of the canonical JSON of the tool's input schema when the request
+  /// was made.
+  toolSchemaHash   String? @db.Char(64)
 
   decidedById  String?   @db.Uuid
   decidedAt    DateTime? @db.Timestamptz(3)
   decisionNote String?   @db.VarChar(1000)
 
   /// Set when an execution attempt atomically claims the request.
-  claimedAt    DateTime? @db.Timestamptz(3)
-  completedAt  DateTime? @db.Timestamptz(3)
-  /// Upstream tool result, available to administrators for inspection.
-  result       Json?     @db.JsonB
+  claimedAt        DateTime?                 @db.Timestamptz(3)
+  /// Identifies the single execution attempt; set with claimedAt.
+  executionId      String?                   @unique @db.Uuid
+  completedAt      DateTime?                 @db.Timestamptz(3)
+  executionOutcome ApprovalExecutionOutcome?
+  /// Upstream tool result, available to the administrator and the owning
+  /// agent. Only stored when it passed the gateway's output checks.
+  result           Json?                     @db.JsonB
+  errorCode        String?                   @db.VarChar(64)
   /// Sanitized error description. Never contains credentials.
-  errorMessage String?   @db.VarChar(1000)
+  errorMessage     String?                   @db.VarChar(1000)
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
@@ -226,6 +259,11 @@ model AuditLog {
   approvalRequestId String? @db.Uuid
   adminId           String? @db.Uuid
 
+  /// ADMIN_ACTION only: what was done, e.g. agent.create or policy.delete.
+  action   String? @db.VarChar(64)
+  /// ADMIN_ACTION only: id of the affected record when no reference column fits.
+  targetId String? @db.Uuid
+
   policyDecision  PolicyAction?
   /// Machine-readable reason, e.g. NO_MATCHING_POLICY or AGENT_DISABLED.
   decisionReason  String?         @db.VarChar(64)
@@ -248,4 +286,6 @@ model AuditLog {
   @@index([eventType, createdAt])
   @@index([executionStatus, createdAt])
   @@index([approvalRequestId])
+  @@index([toolName, createdAt])
+  @@index([policyDecision, createdAt])
 }

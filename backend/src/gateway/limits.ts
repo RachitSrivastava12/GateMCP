@@ -23,6 +23,12 @@ export interface GatewayLimits {
   /** Lifetime of a pending approval request. */
   approvalTtlMs: number;
   /**
+   * An approved call still EXECUTING this long after it was claimed is
+   * recorded as FAILED with outcome OUTCOME_UNKNOWN (the process stopped or
+   * the outcome could not be written). Far longer than any upstream call.
+   */
+  staleExecutionMs: number;
+  /**
    * Most unexpired PENDING approval requests one agent may have at a time.
    * Enforced under a per-agent lock, so concurrent requests cannot exceed it.
    */
@@ -43,6 +49,7 @@ export const DEFAULT_GATEWAY_LIMITS: GatewayLimits = {
   upstream: { maxConcurrent: 16, maxQueue: 64 },
   upstreamQueueTimeoutMs: 5_000,
   approvalTtlMs: 60 * 60_000,
+  staleExecutionMs: 10 * 60_000,
   maxPendingApprovalsPerAgent: 20,
   maxResultDepth: 64,
   maxDescriptionLength: 2_000,

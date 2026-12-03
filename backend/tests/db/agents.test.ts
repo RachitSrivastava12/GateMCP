@@ -198,7 +198,7 @@ describe('agent API key authentication', () => {
     expect((await whoami(app, apiKey)).status).toBe(401);
     expect(await db.agent.count()).toBe(0);
 
-    const [log] = await db.auditLog.findMany();
+    const [log] = await db.auditLog.findMany({ where: { eventType: 'TOOL_CALL' } });
     expect(log).toMatchObject({
       agentId: null,
       agentName: 'support-bot',

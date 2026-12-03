@@ -109,6 +109,8 @@ describe('AuditLog', () => {
     // If this list changes, review the new column for secret exposure first.
     expect(columns.map((c) => c.column_name)).toEqual(
       [
+        // ADMIN_ACTION name (e.g. agent.create) and the affected record id.
+        'action',
         'adminId',
         'agentId',
         'agentName',
@@ -126,6 +128,7 @@ describe('AuditLog', () => {
         'serverId',
         'serverName',
         'source',
+        'targetId',
         'toolName',
       ].sort(),
     );

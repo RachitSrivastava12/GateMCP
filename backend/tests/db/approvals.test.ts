@@ -190,6 +190,42 @@ describe('ApprovalRequest lifecycle', () => {
     ).rejects.toThrow(/approval request has expired/);
   });
 
+  it('refuses marking a request EXPIRED before its expiry', async () => {
+    const { refs } = await setup();
+    const approval = await createApproval(db, refs);
+    await expect(
+      db.approvalRequest.update({ where: { id: approval.id }, data: { status: 'EXPIRED' } }),
+    ).rejects.toThrow(/has not expired yet/);
+  });
+
+  it('makes the key, server-configuration and schema bindings and the execution id immutable', async () => {
+    const { refs, admin } = await setup();
+    const hash = (c: string) => c.repeat(64);
+    const approval = await createApproval(db, refs, {
+      agentKeyHash: hash('a'),
+      serverConfigHash: hash('b'),
+      toolSchemaHash: hash('c'),
+    });
+    for (const field of ['agentKeyHash', 'serverConfigHash', 'toolSchemaHash'] as const) {
+      await expect(
+        db.approvalRequest.update({ where: { id: approval.id }, data: { [field]: hash('d') } }),
+      ).rejects.toThrow(/binding fields are immutable/);
+    }
+    await approve(approval.id, admin.id);
+    await db.$executeRaw`UPDATE "ApprovalRequest" SET "status" = 'EXECUTING', "claimedAt" = now(),
+      "executionId" = gen_random_uuid() WHERE "id" = ${approval.id}::uuid`;
+    await expect(
+      db.$executeRaw`UPDATE "ApprovalRequest" SET "executionId" = gen_random_uuid() WHERE "id" = ${approval.id}::uuid`,
+    ).rejects.toThrow(/claim is immutable/);
+    // An outcome must match the final status.
+    await expect(
+      db.approvalRequest.update({
+        where: { id: approval.id },
+        data: { status: 'EXECUTED', completedAt: new Date(), executionOutcome: 'OUTCOME_UNKNOWN' },
+      }),
+    ).rejects.toThrow(/ApprovalRequest_execution_outcome_check/);
+  });
+
   it('allows exactly one of many concurrent claims to succeed', async () => {
     const { refs, admin } = await setup();
     const approval = await createApproval(db, refs);

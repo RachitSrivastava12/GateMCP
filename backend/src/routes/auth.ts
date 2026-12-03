@@ -1,6 +1,8 @@
 import { Router, type RequestHandler } from 'express';
 import type { AppConfig } from '../config/env.js';
+import { recordAdminAction } from '../audit/auditService.js';
 import type { Database } from '../db/client.js';
+import type { Logger } from '../lib/logger.js';
 import { authenticateAdmin, bootstrapAdmin } from '../auth/adminService.js';
 import { bootstrapBodySchema, loginBodySchema } from '../auth/schemas.js';
 import { HttpError } from '../lib/errors.js';
@@ -13,6 +15,7 @@ export const BOOTSTRAP_TOKEN_HEADER = 'x-bootstrap-token';
 export function createAuthRouter(deps: {
   config: AppConfig;
   db: Database;
+  logger: Logger;
   tokens: AdminTokenService;
   requireAdmin: RequestHandler;
 }): Router {
@@ -38,6 +41,7 @@ export function createAuthRouter(deps: {
     }
     const body = bootstrapBodySchema.parse(req.body);
     const admin = await bootstrapAdmin(deps.db, body);
+    await recordAdminAction(deps.db, deps.logger, { adminId: admin.id, action: 'auth.bootstrap' });
     res.status(201).json({ admin });
   });
 
@@ -48,6 +52,7 @@ export function createAuthRouter(deps: {
       throw new HttpError(401, 'INVALID_CREDENTIALS', 'Invalid email or password');
     }
     const { token, expiresAt } = await deps.tokens.issue(admin.id);
+    await recordAdminAction(deps.db, deps.logger, { adminId: admin.id, action: 'auth.login' });
     res.json({ token, tokenType: 'Bearer', expiresAt: expiresAt.toISOString(), admin });
   });
 

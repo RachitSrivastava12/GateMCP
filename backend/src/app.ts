@@ -13,6 +13,8 @@ import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.j
 import { requestId } from './middleware/requestId.js';
 import { createAgentSelfRouter } from './routes/agentSelf.js';
 import { createAgentsRouter } from './routes/agents.js';
+import { createApprovalsRouter } from './routes/approvals.js';
+import { createAuditRouter } from './routes/audit.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createHealthRouter, type DatabaseCheck } from './routes/health.js';
 import { createMcpGatewayRouter } from './routes/mcpGateway.js';
@@ -91,9 +93,9 @@ export function createApp({
   });
 
   app.use(createHealthRouter(checkDatabase));
-  app.use(createAuthRouter({ config, db, tokens, requireAdmin }));
-  app.use(createAgentsRouter({ db, requireAdmin }));
-  app.use(createAgentSelfRouter({ requireAgent }));
+  app.use(createAuthRouter({ config, db, logger, tokens, requireAdmin }));
+  app.use(createAgentsRouter({ db, logger, requireAdmin }));
+  app.use(createAgentSelfRouter({ requireAgent, db, logger, gateway, limits }));
   app.use(
     createMcpServersRouter({
       db,
@@ -105,6 +107,9 @@ export function createApp({
     }),
   );
   app.use(createPoliciesRouter({ db, logger, requireAdmin, authorizationLimiter }));
+  const staleExecutionMs = limits.staleExecutionMs;
+  app.use(createApprovalsRouter({ db, logger, requireAdmin, staleExecutionMs }));
+  app.use(createAuditRouter({ db, logger, requireAdmin, staleExecutionMs }));
   app.use(createMcpGatewayRouter({ gateway, requireAgent, logger, limits }));
 
   app.use(notFoundHandler);

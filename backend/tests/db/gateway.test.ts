@@ -117,6 +117,10 @@ async function setup(options: SetupOptions = {}) {
   const serverId = (created.body as { server: { id: string } }).server.id;
   const { agent, apiKey } = await createAgentService(db, { name: 'agent-a' });
 
+  // Setup's own administrator actions (bootstrap, login, server.create) are
+  // audited too; these tests assert on gateway entries only.
+  await db.auditLog.deleteMany({ where: { eventType: 'ADMIN_ACTION' } });
+
   const policy = (toolName: string, action: PolicyAction, agentId = agent.id, sid = serverId) =>
     db.toolPolicy.create({ data: { agentId, serverId: sid, toolName, action } });
 

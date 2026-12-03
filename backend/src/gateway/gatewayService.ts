@@ -19,6 +19,16 @@ import {
 import { UpstreamError } from '../mcp/upstreamError.js';
 import { upstreamTarget } from '../mcpServers/serverService.js';
 import {
+  approvalStateError,
+  claimApproval,
+  completeApproval,
+  explainApprovalMiss,
+  getAgentApproval,
+  sweepApprovals,
+} from '../approvals/approvalService.js';
+import { serverConfigurationHash, toolSchemaHash } from '../approvals/bindings.js';
+import { HttpError } from '../lib/errors.js';
+import {
   authorizeToolCall,
   decideFromPolicies,
   readSnapshot,
@@ -157,6 +167,36 @@ class GatewayBusy extends Error {
 
 type AuditEntry = Omit<Prisma.AuditLogUncheckedCreateInput, 'source'>;
 
+/** How one execution attempt ended, as recorded on an approval request. */
+export type SettledExecution =
+  | {
+      outcome: 'SUCCEEDED' | 'TOOL_ERROR';
+      result?: CallToolResult;
+      /** Set when the result was withheld (it is then not stored or relayed). */
+      code?: string;
+      message?: string;
+      withheld?: boolean;
+    }
+  | { outcome: 'NOT_EXECUTED' | 'OUTCOME_UNKNOWN'; code: string; message: string };
+
+/** What an agent is told after it executed one of its approved calls. */
+export interface ApprovalExecutionResponse {
+  execution: {
+    /**
+     * EXECUTED: the tool ran (result.isError tells whether it reported an
+     * error). RESULT_WITHHELD: it ran, but its result is not relayed.
+     * NOT_EXECUTED: it was provably not sent. OUTCOME_UNKNOWN: it may or
+     * may not have run. In every case the approval is now spent.
+     */
+    status: 'EXECUTED' | 'RESULT_WITHHELD' | 'NOT_EXECUTED' | 'OUTCOME_UNKNOWN';
+    outcome: SettledExecution['outcome'];
+    code?: string;
+    message?: string;
+    result?: CallToolResult;
+  };
+  approval: Awaited<ReturnType<typeof getAgentApproval>>;
+}
+
 export interface Gateway {
   /** `signal` aborts when the agent's request is gone (client disconnected). */
   listTools(agent: GatewayAgent, signal?: AbortSignal): Promise<Tool[]>;
@@ -166,6 +206,16 @@ export interface Gateway {
     args: unknown,
     signal?: AbortSignal,
   ): Promise<CallToolResult>;
+  /**
+   * Executes an approved call, at most once, through the same pipeline as
+   * callTool. Refusals before the claim throw HttpError and leave the
+   * approval usable; once claimed, the approval is spent whatever happens.
+   */
+  executeApproval(agent: GatewayAgent, approvalId: string): Promise<ApprovalExecutionResponse>;
+}
+
+class ClaimLost extends Error {
+  override readonly name = 'ClaimLost';
 }
 
 export function createGateway(deps: GatewayDeps): Gateway {
@@ -526,7 +576,20 @@ export function createGateway(deps: GatewayDeps): Gateway {
       if (!checked.ok) return checked.result;
       // An agent that is gone cannot learn the request id; do not queue it.
       if (signal?.aborted) return clientGone(withHash);
-      return requestApproval(agent, target, call, elapsed, base, decisionFields);
+      // Bind the request to the schema the arguments were validated against
+      // and to the server configuration that schema was read from.
+      const schemaHash = toolSchemaHash(tool.inputSchema);
+      if (!schemaHash) {
+        return notExecuted(
+          'TOOL_SCHEMA_UNSUPPORTED',
+          'The tool schema cannot be bound to an approval request; the call was not executed',
+          withHash,
+        );
+      }
+      return requestApproval(agent, target, call, elapsed, base, decisionFields, {
+        serverConfigHash: serverConfigurationHash(checked.server),
+        toolSchemaHash: schemaHash,
+      });
     }
 
     // 5b. Allowed: take an upstream permit, open the session (to the server
@@ -584,8 +647,8 @@ export function createGateway(deps: GatewayDeps): Gateway {
     elapsed: () => number,
     base: { agentId: string; agentName: string },
     decisionFields: { policyDecision: PolicyAction; decisionReason: string },
+    bindings: { serverConfigHash: string; toolSchemaHash: string },
   ): Promise<CallToolResult> {
-    const expiresAt = new Date(Date.now() + limits.approvalTtlMs);
     let approval: { id: string; expiresAt: Date };
     try {
       // The stored arguments are read back and re-hashed inside the
@@ -597,8 +660,15 @@ export function createGateway(deps: GatewayDeps): Gateway {
         // below (taken after the lock, in a fresh READ COMMITTED snapshot)
         // includes every request committed before it and none can overtake.
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`gatemcp:approval-quota:${agent.id}`}, 0))`;
+        // Expiry comes from the database clock (the same clock the guard
+        // trigger judges expiry by), never from this process's clock.
+        const [clock] = await tx.$queryRaw<{ now: Date; expiresAt: Date }[]>`
+          SELECT now() AS "now",
+                 now() + make_interval(secs => ${limits.approvalTtlMs / 1000}::double precision) AS "expiresAt"`;
+        if (!clock) throw new Error('Database clock unavailable');
+        const expiresAt = clock.expiresAt;
         const open = await tx.approvalRequest.count({
-          where: { agentId: agent.id, status: 'PENDING', expiresAt: { gt: new Date() } },
+          where: { agentId: agent.id, status: 'PENDING', expiresAt: { gt: clock.now } },
         });
         if (open >= limits.maxPendingApprovalsPerAgent) throw new ApprovalQuotaExceeded();
         const row = await tx.approvalRequest.create({
@@ -608,6 +678,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
             toolName: target.toolName,
             arguments: call.arguments as Prisma.InputJsonObject,
             argumentsHash: call.argumentsHash,
+            agentKeyHash: agent.keyHash,
+            serverConfigHash: bindings.serverConfigHash,
+            toolSchemaHash: bindings.toolSchemaHash,
             expiresAt,
           },
           select: { id: true, expiresAt: true, arguments: true },
@@ -691,7 +764,13 @@ export function createGateway(deps: GatewayDeps): Gateway {
     elapsed: () => number,
     beforeDispatch: () => Promise<boolean>,
     signal: AbortSignal | undefined,
+    approval?: {
+      auditExtra: Partial<AuditEntry>;
+      /** Receives the classified outcome before execute returns. */
+      settle: (outcome: SettledExecution) => Promise<void>;
+    },
   ): Promise<CallToolResult | undefined> {
+    const settle = approval?.settle ?? (() => Promise.resolve());
     const record = (
       executionStatus: ExecutionStatus,
       extra: { errorCode?: string; errorMessage?: string } = {},
@@ -704,6 +783,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         executionStatus,
         latencyMs: elapsed(),
         argumentsHash: call.argumentsHash,
+        ...approval?.auditExtra,
         ...extra,
       });
 
@@ -716,6 +796,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         ...(signal && { signal }),
       });
       const executionStatus = outcome.result.isError === true ? 'FAILED' : 'SUCCEEDED';
+      const ran = executionStatus === 'SUCCEEDED' ? 'SUCCEEDED' : 'TOOL_ERROR';
       const problem = inspectUntrustedOutput(
         outcome.result,
         credentialNeedles(upstreamAt.headers),
@@ -731,9 +812,11 @@ export function createGateway(deps: GatewayDeps): Gateway {
           errorCode: WITHHELD[problem].code,
           errorMessage: WITHHELD[problem].message,
         });
+        await settle({ outcome: ran, ...WITHHELD[problem], withheld: true });
         return noticeResult({ status: 'RESULT_WITHHELD', ...WITHHELD[problem] });
       }
       await record(executionStatus);
+      await settle({ outcome: ran, result: outcome.result });
       return outcome.result;
     } catch (error) {
       // The recheck refused; it has already audited and built the answer.
@@ -750,6 +833,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
         });
         if (!error.dispatched) {
           await record('NOT_EXECUTED', { errorCode: code, errorMessage: error.upstream.message });
+          await settle({ outcome: 'NOT_EXECUTED', code, message: error.upstream.message });
           return noticeResult({ status: 'NOT_EXECUTED', code, message: error.upstream.message });
         }
         const message = `${error.upstream.message}. The tool may or may not have run; it was not retried.`;
@@ -757,6 +841,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
           errorCode: code,
           errorMessage: message,
         });
+        await settle({ outcome: 'OUTCOME_UNKNOWN', code, message });
         return noticeResult({ status: 'OUTCOME_UNKNOWN', code, message });
       }
       if (error instanceof UpstreamError || error instanceof ArgumentsIntegrityError) {
@@ -768,11 +853,297 @@ export function createGateway(deps: GatewayDeps): Gateway {
           });
         }
         await record('NOT_EXECUTED', { errorCode: code, errorMessage: error.message });
+        await settle({ outcome: 'NOT_EXECUTED', code, message: error.message });
         return noticeResult({ status: 'NOT_EXECUTED', code, message: error.message });
       }
       throw error;
     }
   }
 
-  return { listTools, callTool };
+  async function executeApproval(
+    agent: GatewayAgent,
+    approvalId: string,
+  ): Promise<ApprovalExecutionResponse> {
+    const started = performance.now();
+    const elapsed = () => Math.round(performance.now() - started);
+    await sweepApprovals(db, logger, limits.staleExecutionMs);
+
+    // Ownership: another agent's request is indistinguishable from none.
+    const approval = await db.approvalRequest.findFirst({
+      where: { id: approvalId, agentId: agent.id },
+      include: { server: true },
+    });
+    if (!approval) throw new HttpError(404, 'APPROVAL_NOT_FOUND', 'Approval request not found');
+    if (approval.status !== 'APPROVED') throw approvalStateError(approval.status, false);
+
+    const { server, toolName } = approval;
+    const base = { agentId: agent.id, agentName: agent.name.slice(0, 100) };
+    const target = { serverId: server.id, serverName: server.name, toolName };
+    const auditExtra = {
+      eventType: 'APPROVED_CALL_EXECUTED' as const,
+      approvalRequestId: approval.id,
+      argumentsHash: approval.argumentsHash,
+    };
+    let decisionFields: { policyDecision: PolicyAction; decisionReason: string } | undefined;
+
+    /** Refuses before the claim: audited, and the approval stays usable. */
+    const refuse = async (status: number, code: string, message: string): Promise<never> => {
+      await audit({
+        ...base,
+        ...target,
+        ...decisionFields,
+        ...auditExtra,
+        executionStatus: 'NOT_EXECUTED',
+        latencyMs: elapsed(),
+        errorCode: code,
+        errorMessage: message,
+      });
+      throw new HttpError(status, code, message);
+    };
+
+    if (!approval.agentKeyHash || !approval.serverConfigHash || !approval.toolSchemaHash) {
+      return refuse(
+        409,
+        'APPROVAL_NOT_EXECUTABLE',
+        'This approval request has no execution binding and cannot be executed',
+      );
+    }
+    const binding = {
+      keyHash: approval.agentKeyHash,
+      serverConfigHash: approval.serverConfigHash,
+      toolSchemaHash: approval.toolSchemaHash,
+    };
+    // Only the key that made the request may execute it.
+    if (binding.keyHash !== agent.keyHash) {
+      return refuse(
+        403,
+        'APPROVAL_KEY_MISMATCH',
+        'This approval was requested with a different API key for this agent',
+      );
+    }
+
+    /**
+     * Current policy (a DENY always wins, whatever was approved), the
+     * presented key still being this agent's active key, and the server
+     * being active with the configuration the request was bound to.
+     */
+    const check = async (): Promise<
+      { ok: true; server: McpServer } | { ok: false; status: number; code: string; message: string }
+    > => {
+      const decision = await authorize(agent, server.id, toolName);
+      decisionFields ??= { policyDecision: decision.action, decisionReason: decision.code };
+      if (decision.action === 'DENY') {
+        decisionFields = { policyDecision: 'DENY', decisionReason: decision.code };
+        const notice = AGENT_DENIAL[decision.code];
+        return {
+          ok: false,
+          status: decision.code === 'EVALUATION_FAILED' ? 503 : 403,
+          ...notice,
+        };
+      }
+      let current: { agent: { id: string } | null; server: McpServer | null };
+      try {
+        current = await readSnapshot(
+          db,
+          async (tx) => ({
+            agent: await tx.agent.findFirst({
+              where: { id: agent.id, apiKeyHash: agent.keyHash, status: 'ACTIVE' },
+              select: { id: true },
+            }),
+            server: await tx.mcpServer.findUnique({ where: { id: server.id } }),
+          }),
+          snapshotOptions,
+        );
+      } catch {
+        return { ok: false, status: 503, ...AGENT_DENIAL.EVALUATION_FAILED };
+      }
+      if (!current.agent) return { ok: false, status: 403, ...AGENT_DENIAL.AGENT_DISABLED };
+      if (
+        !current.server ||
+        current.server.status !== 'ACTIVE' ||
+        serverConfigurationHash(current.server) !== binding.serverConfigHash
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'SERVER_CONFIGURATION_CHANGED',
+          message: 'The MCP server is disabled or its configuration changed since the request',
+        };
+      }
+      return { ok: true, server: current.server };
+    };
+
+    // 1. Policy, identity and server configuration.
+    const first = await check();
+    if (!first.ok) return refuse(first.status, first.code, first.message);
+    const current = first.server;
+
+    // 2. The tool's schema must be the one the request was bound to, and the
+    //    stored arguments must still be exactly the approved ones.
+    let tool: DiscoveredTool | undefined;
+    try {
+      const discovery = await upstream(() =>
+        deps.connector.discoverTools(upstreamTarget(deps.cipher, current)),
+      );
+      tool = discovery.tools.find((t) => t.name === toolName);
+    } catch (error) {
+      if (error instanceof GatewayBusy) {
+        return refuse(503, 'GATEWAY_BUSY', 'The gateway is at capacity; retry later');
+      }
+      if (error instanceof UpstreamError) {
+        return refuse(502, `UPSTREAM_${error.code}`, error.message);
+      }
+      throw error;
+    }
+    if (!tool) {
+      return refuse(409, 'TOOL_NOT_FOUND', 'The upstream server no longer offers this tool');
+    }
+    if (toolSchemaHash(tool.inputSchema) !== binding.toolSchemaHash) {
+      return refuse(
+        409,
+        'TOOL_SCHEMA_CHANGED',
+        'The tool input schema changed since the request; it was not executed',
+      );
+    }
+    const validation = validateToolArguments(tool.inputSchema, approval.arguments);
+    if (!validation.valid || validation.argumentsHash !== approval.argumentsHash) {
+      logger.error('Stored approval arguments failed revalidation', {
+        approvalRequestId: approval.id,
+      });
+      return refuse(
+        409,
+        'ARGUMENTS_INTEGRITY_FAILED',
+        'The stored arguments no longer match the approved ones; it was not executed',
+      );
+    }
+    const call = {
+      name: toolName,
+      arguments: validation.arguments,
+      argumentsHash: validation.argumentsHash,
+    };
+
+    // 3. Inside an upstream permit: claim the single execution, then run it
+    //    with a final recheck immediately before tools/call is written.
+    //    From the claim on, the approval is spent and nothing is retried.
+    let settled: SettledExecution | undefined;
+    try {
+      await upstream(async () => {
+        const executionId = await claimApproval(db, {
+          id: approval.id,
+          agentId: agent.id,
+          keyHash: agent.keyHash,
+        });
+        if (!executionId) throw new ClaimLost();
+
+        let refusal: { code: string; message: string } | undefined;
+        const beforeDispatch = async () => {
+          const again = await check();
+          if (!again.ok) {
+            refusal = { code: again.code, message: again.message };
+            return false;
+          }
+          // The session was opened to `current`; the hash check above
+          // proves the configuration is still the bound one.
+          return true;
+        };
+        const fields = decisionFields ?? {
+          policyDecision: 'REQUIRE_APPROVAL' as const,
+          decisionReason: 'APPROVAL_REQUIRED_BY_POLICY',
+        };
+        try {
+          const result = await execute(
+            current,
+            call,
+            target,
+            base,
+            fields,
+            elapsed,
+            beforeDispatch,
+            // The agent disconnecting does not cancel an approved call; its
+            // outcome is stored for the agent to read back.
+            undefined,
+            {
+              auditExtra,
+              settle: (outcome) => {
+                settled = outcome;
+                return Promise.resolve();
+              },
+            },
+          );
+          if (result === undefined) {
+            const why = refusal ?? {
+              code: 'CANCELLED',
+              message: 'The call was cancelled before dispatch',
+            };
+            settled = { outcome: 'NOT_EXECUTED', ...why };
+            await audit({
+              ...base,
+              ...target,
+              ...decisionFields,
+              ...auditExtra,
+              executionStatus: 'NOT_EXECUTED',
+              latencyMs: elapsed(),
+              errorCode: why.code,
+              errorMessage: why.message,
+            });
+          }
+        } catch (error) {
+          // Unknown failure after the claim: it may have been dispatched.
+          logger.error('Approved call execution failed unexpectedly', {
+            approvalRequestId: approval.id,
+            ...serializeError(error),
+          });
+          settled = {
+            outcome: 'OUTCOME_UNKNOWN',
+            code: 'EXECUTION_ERROR',
+            message:
+              'An internal error interrupted the execution. The tool may or may not have run; it was not retried.',
+          };
+          await audit({
+            ...base,
+            ...target,
+            ...fields,
+            ...auditExtra,
+            executionStatus: 'FAILED',
+            latencyMs: elapsed(),
+            errorCode: settled.code,
+            errorMessage: settled.message,
+          });
+        }
+        if (!settled) throw new Error('execution outcome was not classified');
+        await completeApproval(db, logger, approval.id, executionId, {
+          outcome: settled.outcome,
+          result: 'result' in settled ? settled.result : undefined,
+          code: settled.code,
+          message: settled.message,
+        });
+      });
+    } catch (error) {
+      if (error instanceof GatewayBusy) {
+        return refuse(503, 'GATEWAY_BUSY', 'The gateway is at capacity; retry later');
+      }
+      if (error instanceof ClaimLost) throw await explainApprovalMiss(db, approval.id, agent.id);
+      throw error;
+    }
+    if (!settled) throw new Error('execution outcome was not classified');
+
+    const status =
+      settled.outcome === 'NOT_EXECUTED' || settled.outcome === 'OUTCOME_UNKNOWN'
+        ? settled.outcome
+        : 'withheld' in settled && settled.withheld
+          ? 'RESULT_WITHHELD'
+          : 'EXECUTED';
+    return {
+      execution: {
+        status,
+        outcome: settled.outcome,
+        ...(settled.code !== undefined && { code: settled.code }),
+        ...(settled.message !== undefined && { message: settled.message }),
+        ...('result' in settled && settled.result && { result: settled.result }),
+      },
+      approval: await getAgentApproval(db, approval.id, agent.id),
+    };
+  }
+
+  return { listTools, callTool, executeApproval };
 }

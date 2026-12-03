@@ -199,37 +199,46 @@ All bodies are JSON. Errors have the shape
 `{"error":{"code","message","details?","requestId"}}`. Responses that carry
 credentials are sent with `Cache-Control: no-store`.
 
-| Method & path                                            | Auth            | Purpose                                                       |
-| -------------------------------------------------------- | --------------- | ------------------------------------------------------------- |
-| `GET /health`                                            | none            | Liveness and database reachability                            |
-| `POST /api/auth/bootstrap`                               | bootstrap token | Create the first administrator (one time)                     |
-| `POST /api/auth/login`                                   | none            | Exchange email + password for an admin session token          |
-| `GET /api/auth/me`                                       | admin           | Current administrator                                         |
-| `GET /api/agents?status=`                                | admin           | List agents (`ACTIVE` / `DISABLED` filter)                    |
-| `POST /api/agents`                                       | admin           | Create an agent; the response includes its API key **once**   |
-| `GET /api/agents/:id`                                    | admin           | Get one agent                                                 |
-| `PATCH /api/agents/:id`                                  | admin           | Update `name` and/or `description`                            |
-| `POST /api/agents/:id/disable`                           | admin           | Disable an agent (its key is refused with 403)                |
-| `POST /api/agents/:id/enable`                            | admin           | Re-enable an agent                                            |
-| `POST /api/agents/:id/rotate-key`                        | admin           | Issue a new key; the old key stops working immediately        |
-| `DELETE /api/agents/:id`                                 | admin           | Delete an agent (audit history is kept)                       |
-| `GET /api/agent/me`                                      | agent key       | Which agent a key belongs to                                  |
-| `GET /api/mcp-servers?status=`                           | admin           | List upstream MCP servers                                     |
-| `POST /api/mcp-servers`                                  | admin           | Register a server (name, namespace, url, auth)                |
-| `GET /api/mcp-servers/:id`                               | admin           | Get one server                                                |
-| `PATCH /api/mcp-servers/:id`                             | admin           | Update `name`, `description`, `url` and/or `auth`             |
-| `POST /api/mcp-servers/:id/disable`                      | admin           | Disable a server (no outbound traffic while disabled)         |
-| `POST /api/mcp-servers/:id/enable`                       | admin           | Re-enable a server                                            |
-| `DELETE /api/mcp-servers/:id`                            | admin           | Delete a server (its policies and approvals cascade)          |
-| `POST /api/mcp-servers/:id/test`                         | admin           | Connect, initialize and list tools; returns `{ok, ...}`       |
-| `GET /api/mcp-servers/:id/tools`                         | admin           | Discover the server's tools and input schemas (live)          |
-| `GET /api/policies?agentId=&serverId=&toolName=&action=` | admin           | List tool policies                                            |
-| `POST /api/policies`                                     | admin           | Create a policy (`agentId`, `serverId`, `toolName`, `action`) |
-| `GET /api/policies/:id`                                  | admin           | Get one policy                                                |
-| `PATCH /api/policies/:id`                                | admin           | Change a policy's `action` (its identity is fixed)            |
-| `DELETE /api/policies/:id`                               | admin           | Delete a policy                                               |
-| `POST /api/policies/evaluate`                            | admin           | Dry-run the policy engine for an agent, server and tool       |
-| `POST /mcp`                                              | agent key       | MCP gateway (Streamable HTTP): `tools/list` and `tools/call`  |
+| Method & path                                                  | Auth            | Purpose                                                       |
+| -------------------------------------------------------------- | --------------- | ------------------------------------------------------------- |
+| `GET /health`                                                  | none            | Liveness and database reachability                            |
+| `POST /api/auth/bootstrap`                                     | bootstrap token | Create the first administrator (one time)                     |
+| `POST /api/auth/login`                                         | none            | Exchange email + password for an admin session token          |
+| `GET /api/auth/me`                                             | admin           | Current administrator                                         |
+| `GET /api/agents?status=`                                      | admin           | List agents (`ACTIVE` / `DISABLED` filter)                    |
+| `POST /api/agents`                                             | admin           | Create an agent; the response includes its API key **once**   |
+| `GET /api/agents/:id`                                          | admin           | Get one agent                                                 |
+| `PATCH /api/agents/:id`                                        | admin           | Update `name` and/or `description`                            |
+| `POST /api/agents/:id/disable`                                 | admin           | Disable an agent (its key is refused with 403)                |
+| `POST /api/agents/:id/enable`                                  | admin           | Re-enable an agent                                            |
+| `POST /api/agents/:id/rotate-key`                              | admin           | Issue a new key; the old key stops working immediately        |
+| `DELETE /api/agents/:id`                                       | admin           | Delete an agent (audit history is kept)                       |
+| `GET /api/agent/me`                                            | agent key       | Which agent a key belongs to                                  |
+| `GET /api/mcp-servers?status=`                                 | admin           | List upstream MCP servers                                     |
+| `POST /api/mcp-servers`                                        | admin           | Register a server (name, namespace, url, auth)                |
+| `GET /api/mcp-servers/:id`                                     | admin           | Get one server                                                |
+| `PATCH /api/mcp-servers/:id`                                   | admin           | Update `name`, `description`, `url` and/or `auth`             |
+| `POST /api/mcp-servers/:id/disable`                            | admin           | Disable a server (no outbound traffic while disabled)         |
+| `POST /api/mcp-servers/:id/enable`                             | admin           | Re-enable a server                                            |
+| `DELETE /api/mcp-servers/:id`                                  | admin           | Delete a server (its policies and approvals cascade)          |
+| `POST /api/mcp-servers/:id/test`                               | admin           | Connect, initialize and list tools; returns `{ok, ...}`       |
+| `GET /api/mcp-servers/:id/tools`                               | admin           | Discover the server's tools and input schemas (live)          |
+| `GET /api/policies?agentId=&serverId=&toolName=&action=`       | admin           | List tool policies                                            |
+| `POST /api/policies`                                           | admin           | Create a policy (`agentId`, `serverId`, `toolName`, `action`) |
+| `GET /api/policies/:id`                                        | admin           | Get one policy                                                |
+| `PATCH /api/policies/:id`                                      | admin           | Change a policy's `action` (its identity is fixed)            |
+| `DELETE /api/policies/:id`                                     | admin           | Delete a policy                                               |
+| `POST /api/policies/evaluate`                                  | admin           | Dry-run the policy engine for an agent, server and tool       |
+| `POST /mcp`                                                    | agent key       | MCP gateway (Streamable HTTP): `tools/list` and `tools/call`  |
+| `GET /api/approvals?status=&agentId=&serverId=&limit=&cursor=` | admin           | List approval requests (newest first, keyset pages)           |
+| `GET /api/approvals/:id`                                       | admin           | Inspect one request: exact arguments, binding, outcome        |
+| `POST /api/approvals/:id/approve`                              | admin           | Approve (`note?`, `argumentsHash?` = the reviewed hash)       |
+| `POST /api/approvals/:id/reject`                               | admin           | Reject (`note?`, `argumentsHash?`)                            |
+| `GET /api/agent/approvals?status=`                             | agent key       | The agent's own 50 most recent requests                       |
+| `GET /api/agent/approvals/:id`                                 | agent key       | Check one of the agent's own requests (and its stored result) |
+| `POST /api/agent/approvals/:id/execute`                        | agent key       | Execute an approved request, at most once                     |
+| `GET /api/audit-logs?…`                                        | admin           | Audit log (filters below; newest first, keyset pages)         |
+| `GET /api/stats?range=24h\|7d\|30d`                            | admin           | Dashboard statistics computed from the database               |
 
 Send credentials as `Authorization: Bearer <token>`:
 
@@ -322,8 +331,127 @@ can use it, for example:
 - **Transport:** stateless (no `Mcp-Session-Id`), JSON responses, exactly one
   JSON-RPC message per request. Batches, other content types, `GET` (standalone
   SSE stream) and `DELETE` are refused.
-- Pending approvals cannot be approved or executed yet; that is the approval
-  workflow stage.
+- A call that needs approval is never executed by `tools/call`. The agent
+  executes it later through `POST /api/agent/approvals/:id/execute` (see
+  [Human approvals](#human-approvals)).
+
+## Human approvals
+
+`backend/src/approvals/` and `executeApproval` in
+`backend/src/gateway/gatewayService.ts`.
+
+**Lifecycle.** `PENDING → APPROVED | REJECTED | EXPIRED`,
+`APPROVED → EXECUTING | EXPIRED`, `EXECUTING → EXECUTED | FAILED`. A database
+trigger enforces the transitions, so a spent, rejected or expired request can
+never be approved or claimed again, even with raw SQL.
+
+**Binding (immutable after insert, enforced by the trigger).** A request
+stores the exact validated arguments and their SHA-256 hash, plus:
+
+- `agentKeyHash`: only the API key that made the request can execute it.
+  Rotating the agent's key therefore revokes its approved-but-unexecuted
+  requests.
+- `serverConfigHash`: SHA-256 of the server's URL, namespace, auth type, header
+  name and encrypted credential. Changing any of them invalidates the request.
+- `toolSchemaHash`: SHA-256 of the canonical JSON of the tool's input schema
+  that the arguments were validated against.
+
+**Expiry** uses the database clock only: `expiresAt` is `now() + TTL` (default
+1 hour) computed by PostgreSQL, and every transition re-checks
+`expiresAt > now()` in the same statement. Overdue requests are marked `EXPIRED`
+(with an `APPROVAL_EXPIRED` audit entry, written by the same statement) whenever
+approvals, statistics or the agent approval routes are read.
+
+**Decisions.** Approve and reject are one conditional `UPDATE … WHERE status =
+'PENDING' AND expiresAt > now()` combined with the audit insert in a single
+statement: of concurrent decisions exactly one wins, and the decision and its
+audit entry commit together. If the administrator sends the `argumentsHash` they
+reviewed, the decision applies only when it still matches.
+
+**Execution** (`POST /api/agent/approvals/:id/execute`, owning agent only;
+another agent's request is a 404):
+
+1. Before anything is claimed (a refusal here is audited and leaves the request
+   `APPROVED`): the presenting key must be the bound key; the current policy must
+   not deny the tool; the agent must be active with that key; the server must be
+   active with the bound configuration; the live tool schema must hash to the
+   bound value; and the stored arguments must re-validate against it and hash to
+   the stored hash.
+2. Inside an upstream permit, the request is **claimed** atomically
+   (`APPROVED → EXECUTING` with a fresh `executionId`, only if unexpired). Of
+   concurrent attempts exactly one claims it; the others get `409`.
+3. The call goes through the same execution path as `tools/call`: one upstream
+   session, a final recheck of everything in step 1 immediately before
+   `tools/call` is written, exactly one attempt, the same output checks. The
+   agent disconnecting does not cancel it.
+4. The outcome is recorded once, by the attempt that holds the `executionId`:
+
+   | `executionOutcome` | Status     | Meaning                                                          |
+   | ------------------ | ---------- | ---------------------------------------------------------------- |
+   | `SUCCEEDED`        | `EXECUTED` | The tool ran and returned a result                               |
+   | `TOOL_ERROR`       | `EXECUTED` | The tool ran and reported an error (`isError`)                   |
+   | `NOT_EXECUTED`     | `FAILED`   | Claimed, but provably never sent (e.g. the final recheck failed) |
+   | `OUTCOME_UNKNOWN`  | `FAILED`   | Sent, then the outcome was lost (timeout, connection failure)    |
+
+Once claimed, a request is spent whatever the outcome; nothing is retried
+automatically. The result (only if it passed the output checks) is stored on
+the request, so the agent can read it back with `GET /api/agent/approvals/:id`
+if the execute response was lost.
+
+**Crash and failure behaviour.**
+
+- If the process stops, or the database is unreachable, after the claim and
+  before the outcome is written, the request stays `EXECUTING`. After 10 minutes
+  (`staleExecutionMs`, far longer than any upstream call) it is recorded as
+  `FAILED` / `OUTCOME_UNKNOWN` / `EXECUTION_INTERRUPTED`. The tool may or may not
+  have run; GateMCP never re-runs it. Check the upstream system.
+- If the outcome write fails, the agent still receives the outcome in the
+  response, but the stored record ends up as `OUTCOME_UNKNOWN` (above).
+- A result that PostgreSQL cannot store as JSONB (for example text containing
+  NUL characters) is dropped; the outcome is recorded with
+  `errorCode = RESULT_NOT_STORED`.
+- This is **at-most-once** dispatch from GateMCP's side, not exactly-once
+  execution: an upstream server can still apply a call whose response was lost.
+
+## Audit log and statistics
+
+**What is recorded.** Every `tools/call` decision and outcome, approval
+requests, decisions, expiries and executions, and administrator actions
+(`ADMIN_ACTION` with `action`: `auth.bootstrap`, `auth.login`,
+`agent.create|update|enable|disable|rotate_key|delete`,
+`server.create|update|enable|disable|delete`, `policy.create|update|delete`).
+Entries contain identifiers, name snapshots, the decision and reason, the
+execution status, latency, the SHA-256 of the arguments and sanitized error
+messages. There are no columns for raw arguments, results, headers, keys or
+credentials (a test fails if one is added).
+
+**Persistence.** Entries are append-only (a trigger refuses updates other than
+`ON DELETE SET NULL` of references; name snapshots keep history readable).
+Approval decisions and expiries are written in the same statement as the state
+change, so they are never lost. Every other entry is written after the action,
+**best effort**: if the write fails it is logged and the action's result is
+unchanged, so a database failure at that moment, or a crash between the action
+and the write, can leave an action without an audit entry. Nothing is buffered
+in memory or retried.
+
+**`GET /api/audit-logs`** filters: `agentId`, `serverId`, `toolName` (exact
+upstream name), `decision` (`ALLOW`/`DENY`/`REQUIRE_APPROVAL`), `eventType`,
+`executionStatus`, `source`, `approvalRequestId`, `from`/`to` (ISO 8601). Pages
+of `limit` (1–100, default 50) entries; pass the returned `nextCursor` as
+`cursor` for the next page.
+
+**`GET /api/stats?range=24h|7d|30d`** is computed from the database on every
+request (nothing is cached, sampled or estimated):
+
+- Agents and servers (total, active); policies by action; approvals by status
+  (overdue requests count as expired).
+- Within the range: tool calls, allowed calls, denied calls (direct and approved
+  calls), approval requests, executions by status, and `executionFailures`
+  (`FAILED` + `TIMED_OUT`; `FAILED` includes tools that reported an error and
+  calls whose outcome is unknown).
+- Latency (count, average, p50, p95, max) of calls that were sent upstream.
+- A time series (hourly for 24h, daily otherwise, UTC buckets, empty buckets are
+  real zeros) and the 10 most recent audit entries.
 
 ## Data model
 
@@ -450,8 +578,9 @@ Failure behavior:
 - A decision can still be outdated by the time a call executes: a policy can be
   changed, or an agent or server disabled, in between. The gateway therefore
   evaluates again immediately before forwarding each call (see below).
-- Approved calls must be re-authorized immediately before execution, and refused
-  if the outcome is no longer `REQUIRE_APPROVAL` (approval workflow stage).
+- Approved calls are re-authorized immediately before execution. Any current
+  denial (a `DENY` policy, no matching policy, a disabled agent or server)
+  blocks them; `ALLOW` or `REQUIRE_APPROVAL` lets the approved call proceed.
 - Even so, a call already in flight is not interrupted by a policy change.
 - **Bounded concurrency.** At most 8 evaluations (snapshots) run at once per
   process, with up to 64 waiting; waiting counts against the 5 s deadline, and a
