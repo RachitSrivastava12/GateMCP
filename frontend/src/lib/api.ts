@@ -14,6 +14,8 @@ import type {
   McpServer,
   Policy,
   PolicyAction,
+  PlaygroundConfig,
+  PlaygroundSession,
   PolicyDecision,
   ServerAuthInput,
   StatsRange,
@@ -305,6 +307,37 @@ export const api = {
     request<{ approval: Approval }>(`/api/approvals/${id}/${decision}`, {
       method: 'POST',
       body,
+    }),
+
+  // AI playground. The agent key is held in page memory and sent only to the
+  // backend, which runs every tool call through the gateway as that agent.
+  playgroundConfig: (signal?: AbortSignal) =>
+    request<PlaygroundConfig>('/api/playground/config', { signal }),
+  createPlaygroundSession: (
+    agentKey: string,
+    body: { model: string; offerUnauthorizedTools: boolean },
+  ) =>
+    request<{ session: PlaygroundSession }>('/api/playground/sessions', {
+      method: 'POST',
+      body,
+      headers: { 'X-Agent-Key': agentKey },
+      timeoutMs: UPSTREAM_TIMEOUT_MS,
+    }),
+  playgroundSession: (id: string, agentKey: string, signal?: AbortSignal) =>
+    request<{ session: PlaygroundSession }>(`/api/playground/sessions/${id}`, {
+      signal,
+      headers: { 'X-Agent-Key': agentKey },
+    }),
+  sendPlaygroundMessage: (id: string, agentKey: string, content: string) =>
+    request<{ session: PlaygroundSession }>(`/api/playground/sessions/${id}/messages`, {
+      method: 'POST',
+      body: { content },
+      headers: { 'X-Agent-Key': agentKey },
+    }),
+  resumePlaygroundSession: (id: string, agentKey: string) =>
+    request<{ session: PlaygroundSession }>(`/api/playground/sessions/${id}/resume`, {
+      method: 'POST',
+      headers: { 'X-Agent-Key': agentKey },
     }),
 
   // Audit

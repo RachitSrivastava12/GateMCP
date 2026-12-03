@@ -24,6 +24,46 @@ describe('loadConfig', () => {
       CREDENTIAL_ENCRYPTION_KEY: KEY_BYTES,
       CREDENTIAL_ENCRYPTION_KEY_ID: 'v1',
       MCP_DEV_LOOPBACK_ORIGINS: [],
+      OPENROUTER_API_KEY: undefined,
+      OPENROUTER_MODEL: 'anthropic/claude-haiku-5.5',
+      OPENROUTER_MODELS: [],
+    });
+  });
+
+  describe('OpenRouter settings', () => {
+    it('accepts a key and model ids; empty key means the playground is disabled', () => {
+      const config = loadConfig({
+        ...REQUIRED,
+        OPENROUTER_API_KEY: 'sk-or-v1-0123456789abcdef0123',
+        OPENROUTER_MODEL: 'openai/gpt-5-mini',
+        OPENROUTER_MODELS: 'anthropic/claude-sonnet-5.5, google/gemini-3.5-flash,openai/gpt-5-mini',
+      });
+      expect(config.OPENROUTER_API_KEY).toBe('sk-or-v1-0123456789abcdef0123');
+      expect(config.OPENROUTER_MODEL).toBe('openai/gpt-5-mini');
+      expect(config.OPENROUTER_MODELS).toEqual([
+        'anthropic/claude-sonnet-5.5',
+        'google/gemini-3.5-flash',
+        'openai/gpt-5-mini',
+      ]);
+      expect(
+        loadConfig({ ...REQUIRED, OPENROUTER_API_KEY: '' }).OPENROUTER_API_KEY,
+      ).toBeUndefined();
+    });
+
+    it('rejects malformed model ids without echoing values', () => {
+      for (const env of [
+        { OPENROUTER_MODEL: 'no-provider' },
+        { OPENROUTER_MODELS: 'ok/model,https://evil.example/x' },
+        { OPENROUTER_API_KEY: 'sk-q9Zx' },
+      ]) {
+        expect(() => loadConfig({ ...REQUIRED, ...env })).toThrow(ConfigError);
+      }
+      try {
+        loadConfig({ ...REQUIRED, OPENROUTER_API_KEY: 'sk-q9Zx' });
+      } catch (error) {
+        expect((error as Error).message).toContain('OPENROUTER_API_KEY');
+        expect((error as Error).message).not.toContain('sk-q9Zx');
+      }
     });
   });
 

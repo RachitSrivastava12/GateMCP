@@ -12,7 +12,10 @@ export const ADMIN_PASSWORD = 'a-long-and-unique-passphrase-42';
 export function buildTestApp(
   db: Database,
   overrides: Record<string, string> = {},
-  extra: Pick<AppDependencies, 'connector' | 'gatewayLimits'> = {},
+  extra: Pick<
+    AppDependencies,
+    'connector' | 'gatewayLimits' | 'modelClient' | 'playgroundLimits' | 'onPlayground'
+  > = {},
 ) {
   const logger = createTestLogger();
   const config = testConfig({

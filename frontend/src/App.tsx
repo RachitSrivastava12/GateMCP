@@ -25,6 +25,9 @@ const PoliciesPage = lazy(() =>
 const ApprovalsPage = lazy(() =>
   import('@/pages/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage })),
 );
+const PlaygroundPage = lazy(() =>
+  import('@/pages/PlaygroundPage').then((m) => ({ default: m.PlaygroundPage })),
+);
 const AuditPage = lazy(() => import('@/pages/AuditPage').then((m) => ({ default: m.AuditPage })));
 const SettingsPage = lazy(() =>
   import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
@@ -57,6 +60,7 @@ function AuthenticatedApp() {
         <Route path="policies" element={<PoliciesPage />} />
         <Route path="approvals" element={<ApprovalsPage />} />
         <Route path="audit" element={<AuditPage />} />
+        <Route path="playground" element={<PlaygroundPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>

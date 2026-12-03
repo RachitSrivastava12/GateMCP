@@ -226,3 +226,138 @@ describe('approvals', () => {
     expect(fetchMock).toHaveBeenCalled();
   });
 });
+
+describe('playground', () => {
+  const AGENT_KEY = `gmcp_${'k'.repeat(43)}`;
+  const sessionId = '22222222-2222-4222-8222-222222222222';
+  const baseSession = {
+    id: sessionId,
+    agent: { id: 'agent-1', name: 'demo-agent' },
+    model: 'anthropic/claude-haiku-5.5',
+    offerUnauthorizedTools: true,
+    status: 'IDLE',
+    items: [],
+    tools: [
+      { name: 'demo_crm__list_customers', access: 'ALLOW' },
+      { name: 'demo_crm__delete_customer', access: 'DENY' },
+    ],
+    createdAt: now,
+    updatedAt: now,
+  };
+  const paused = {
+    ...baseSession,
+    status: 'AWAITING_APPROVAL',
+    items: [
+      { kind: 'user', id: 'u1', at: now, text: 'Delete cus_006 and export' },
+      {
+        kind: 'tool',
+        id: 't1',
+        at: now,
+        toolCallId: 'c1',
+        name: 'demo_crm__delete_customer',
+        arguments: { id: 'cus_006' },
+        decision: 'DENY',
+        status: 'DENIED',
+        code: 'DENIED_BY_POLICY',
+        message: 'A policy denies this tool',
+        latencyMs: 12,
+      },
+      {
+        kind: 'tool',
+        id: 't2',
+        at: now,
+        toolCallId: 'c2',
+        name: 'demo_crm__export_customers',
+        arguments: { format: 'csv' },
+        decision: 'REQUIRE_APPROVAL',
+        status: 'PENDING_APPROVAL',
+        approvalRequestId: approval.id,
+        latencyMs: 30,
+      },
+      {
+        kind: 'assistant',
+        id: 'a1',
+        at: now,
+        text: '<b>Deletion was blocked</b>',
+        model: 'anthropic/claude-haiku-5.5',
+      },
+    ],
+  };
+
+  it('acts with the agent key, shows gateway decisions as text, and resumes on request', async () => {
+    const sent: { path: string; key: string | undefined; body: unknown }[] = [];
+    mockBackend((url, init) => {
+      const headers = init.headers as Record<string, string> | undefined;
+      const record = () =>
+        sent.push({
+          path: url.pathname,
+          key: headers?.['X-Agent-Key'],
+          body: init.body ? JSON.parse(init.body as string) : undefined,
+        });
+      if (url.pathname === '/api/playground/config') {
+        return json({
+          enabled: true,
+          models: {
+            default: 'anthropic/claude-haiku-5.5',
+            available: ['anthropic/claude-haiku-5.5'],
+          },
+        });
+      }
+      if (url.pathname === '/api/playground/sessions') {
+        record();
+        return json({ session: baseSession }, 201);
+      }
+      if (url.pathname === `/api/playground/sessions/${sessionId}/messages`) {
+        record();
+        return json({ session: paused }, 202);
+      }
+      if (url.pathname === `/api/playground/sessions/${sessionId}/resume`) {
+        record();
+        return json({ session: { ...paused, status: 'RUNNING' } }, 202);
+      }
+      if (url.pathname === `/api/playground/sessions/${sessionId}`) {
+        return json({ session: paused });
+      }
+      if (url.pathname === `/api/approvals/${approval.id}`) {
+        return json({ approval: { ...approval, status: 'APPROVED' } });
+      }
+      return undefined;
+    });
+
+    render(<App />);
+    await signIn();
+    fireEvent.click(screen.getByRole('link', { name: /Playground/ }));
+    fireEvent.change(await screen.findByLabelText('Agent API key'), {
+      target: { value: AGENT_KEY },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Start session' }));
+
+    fireEvent.change(await screen.findByLabelText('Message'), {
+      target: { value: 'Delete cus_006 and export' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText('DENIED_BY_POLICY')).toBeInTheDocument();
+    expect(screen.getByText('Blocked')).toBeInTheDocument();
+    expect(screen.getByText('Held for human approval. Not executed.')).toBeInTheDocument();
+    // Model output is text, never HTML.
+    expect(screen.getByText('<b>Deletion was blocked</b>')).toBeInTheDocument();
+    expect(document.querySelector('ol b')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume agent' }));
+    await waitFor(() => {
+      expect(sent.map((s) => s.path)).toEqual([
+        '/api/playground/sessions',
+        `/api/playground/sessions/${sessionId}/messages`,
+        `/api/playground/sessions/${sessionId}/resume`,
+      ]);
+    });
+    expect(sent.every((s) => s.key === AGENT_KEY)).toBe(true);
+    expect(sent[0]?.body).toEqual({
+      model: 'anthropic/claude-haiku-5.5',
+      offerUnauthorizedTools: true,
+    });
+    expect(sent[1]?.body).toEqual({ content: 'Delete cus_006 and export' });
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+});

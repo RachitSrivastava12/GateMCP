@@ -1,6 +1,7 @@
 import {
   Activity,
   Bot,
+  FlaskConical,
   ChevronsUpDown,
   Gauge,
   Inbox,
@@ -48,6 +49,10 @@ const NAV: { heading: string; items: NavItem[] }[] = [
       { to: '/approvals', label: 'Approvals', icon: Inbox, badge: 'pending' },
       { to: '/audit', label: 'Audit logs', icon: ScrollText },
     ],
+  },
+  {
+    heading: 'Try',
+    items: [{ to: '/playground', label: 'Playground', icon: FlaskConical }],
   },
   {
     heading: 'Configure',

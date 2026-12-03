@@ -203,3 +203,57 @@ export interface DashboardStats {
   }[];
   recentActivity: AuditEntry[];
 }
+
+// ─── AI playground ──────────────────────────────────────────────────────────
+
+export interface PlaygroundConfig {
+  enabled: boolean;
+  models: { default: string; available: string[] };
+}
+
+export type PlaygroundToolStatus =
+  | 'EXECUTED'
+  | 'TOOL_ERROR'
+  | 'DENIED'
+  | 'PENDING_APPROVAL'
+  | 'NOT_EXECUTED'
+  | 'OUTCOME_UNKNOWN'
+  | 'RESULT_WITHHELD'
+  | 'REJECTED'
+  | 'EXPIRED';
+
+export interface PlaygroundToolCall {
+  kind: 'tool';
+  id: string;
+  at: string;
+  toolCallId: string;
+  name: string;
+  arguments: unknown;
+  decision: PolicyAction | null;
+  status: PlaygroundToolStatus;
+  code?: string;
+  message?: string;
+  approvalRequestId?: string;
+  expiresAt?: string;
+  resumedAt?: string;
+  result?: unknown;
+  latencyMs: number;
+}
+
+export type PlaygroundItem =
+  | { kind: 'user'; id: string; at: string; text: string }
+  | { kind: 'assistant'; id: string; at: string; text: string; model: string | null }
+  | PlaygroundToolCall
+  | { kind: 'error'; id: string; at: string; code: string; message: string; detail?: string };
+
+export interface PlaygroundSession {
+  id: string;
+  agent: { id: string; name: string };
+  model: string;
+  offerUnauthorizedTools: boolean;
+  status: 'IDLE' | 'RUNNING' | 'AWAITING_APPROVAL';
+  items: PlaygroundItem[];
+  tools: { name: string; description?: string; access: PolicyAction }[];
+  createdAt: string;
+  updatedAt: string;
+}

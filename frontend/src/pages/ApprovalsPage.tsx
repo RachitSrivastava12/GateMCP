@@ -105,7 +105,7 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
 
 // ─── Detail and decision ────────────────────────────────────────────────────
 
-function ApprovalDialog({ id, onClose }: { id: string; onClose: () => void }) {
+export function ApprovalDialog({ id, onClose }: { id: string; onClose: () => void }) {
   const queryClient = useQueryClient();
   const [note, setNote] = useState('');
   const detail = useQuery({

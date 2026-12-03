@@ -133,6 +133,29 @@ const loopbackOriginList = z
     return [...new Set(origins)];
   });
 
+/** OpenRouter model ids, e.g. anthropic/claude-haiku-5.5 (provider/model[:variant]). */
+const MODEL_ID = /^[a-z0-9][a-z0-9._-]*\/[A-Za-z0-9._:-]{1,100}$/;
+const modelId = z
+  .string()
+  .trim()
+  .regex(MODEL_ID, 'Must be an OpenRouter model id like provider/model');
+const modelList = z
+  .string()
+  .trim()
+  .transform((value, ctx) => {
+    const ids = value
+      .split(',')
+      .map((id) => id.trim())
+      .filter((id) => id !== '');
+    if (ids.some((id) => !MODEL_ID.test(id))) {
+      ctx.addIssue({ code: 'custom', message: 'Each entry must be an OpenRouter model id' });
+      return z.NEVER;
+    }
+    return [...new Set(ids)];
+  });
+
+export const DEFAULT_OPENROUTER_MODEL = 'anthropic/claude-haiku-5.5';
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().trim().min(1).default('127.0.0.1'),
@@ -167,6 +190,18 @@ export const envSchema = z.object({
    * test only; refused when NODE_ENV=production.
    */
   MCP_DEV_LOOPBACK_ORIGINS: loopbackOriginList.default([]),
+  /**
+   * OpenRouter API key for the AI playground. Read only by the backend and
+   * never sent to the browser. The playground is disabled when unset.
+   */
+  OPENROUTER_API_KEY: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().trim().min(20, 'Looks too short for an OpenRouter API key').max(512).optional(),
+  ),
+  /** Default playground model; it must support tool calling. */
+  OPENROUTER_MODEL: modelId.default(DEFAULT_OPENROUTER_MODEL),
+  /** Further models an administrator may pick in the playground. */
+  OPENROUTER_MODELS: modelList.default([]),
 });
 
 const configSchema = envSchema.superRefine((config, ctx) => {

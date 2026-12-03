@@ -84,6 +84,18 @@ export interface GatewayNotice {
 export const APPROVAL_REQUIRED_META_KEY = 'gatemcp/approvalRequired';
 
 /**
+ * Marks a tool that the agent's policies do not permit. Only present when
+ * listTools is asked to include such tools (the AI playground does, to show
+ * that the gateway refuses them); the MCP endpoint never lists them.
+ */
+export const NOT_AUTHORIZED_META_KEY = 'gatemcp/notAuthorized';
+
+export interface ListToolsOptions {
+  /** Also list tools the agent may not call, marked with NOT_AUTHORIZED_META_KEY. */
+  includeUnauthorized?: boolean;
+}
+
+/**
  * Result-level `_meta` key that carries a gateway notice. Relayed upstream
  * results never carry result-level `_meta` (it is dropped), so only this key
  * reliably identifies a notice from GateMCP; `structuredContent.gatemcp` is a
@@ -199,7 +211,7 @@ export interface ApprovalExecutionResponse {
 
 export interface Gateway {
   /** `signal` aborts when the agent's request is gone (client disconnected). */
-  listTools(agent: GatewayAgent, signal?: AbortSignal): Promise<Tool[]>;
+  listTools(agent: GatewayAgent, signal?: AbortSignal, options?: ListToolsOptions): Promise<Tool[]>;
   callTool(
     agent: GatewayAgent,
     name: string,
@@ -265,7 +277,12 @@ export function createGateway(deps: GatewayDeps): Gateway {
     );
   }
 
-  async function listTools(agent: GatewayAgent, signal?: AbortSignal): Promise<Tool[]> {
+  async function listTools(
+    agent: GatewayAgent,
+    signal?: AbortSignal,
+    options: ListToolsOptions = {},
+  ): Promise<Tool[]> {
+    const includeUnauthorized = options.includeUnauthorized === true;
     // One consistent snapshot: the presenting key is still this agent's and
     // the agent is active; the agent's policies on active servers; and those
     // servers' connection details.
@@ -286,7 +303,9 @@ export function createGateway(deps: GatewayDeps): Gateway {
           ...new Set(policies.filter((p) => p.action !== 'DENY').map((p) => p.serverId)),
         ];
         const servers = await tx.mcpServer.findMany({
-          where: { id: { in: serverIds }, status: 'ACTIVE' },
+          where: includeUnauthorized
+            ? { status: 'ACTIVE' }
+            : { id: { in: serverIds }, status: 'ACTIVE' },
           orderBy: { namespace: 'asc' },
         });
         return { policies, servers };
@@ -337,7 +356,7 @@ export function createGateway(deps: GatewayDeps): Gateway {
             continue;
           }
           const { action } = decideFromPolicies(policies, tool.name);
-          if (action === 'DENY') continue;
+          if (action === 'DENY' && !includeUnauthorized) continue;
           tools.push({
             name: gatewayToolName(server.namespace, tool.name),
             ...(tool.title !== undefined && { title: tool.title.slice(0, 200) }),
@@ -348,7 +367,10 @@ export function createGateway(deps: GatewayDeps): Gateway {
             // Upstream annotations (e.g. readOnlyHint) are untrusted hints that
             // a client might use to skip its own confirmation, so they are not
             // relayed.
-            _meta: { [APPROVAL_REQUIRED_META_KEY]: action === 'REQUIRE_APPROVAL' },
+            _meta: {
+              [APPROVAL_REQUIRED_META_KEY]: action === 'REQUIRE_APPROVAL',
+              ...(action === 'DENY' && { [NOT_AUTHORIZED_META_KEY]: true }),
+            },
           });
         }
         if (withheld > 0) {

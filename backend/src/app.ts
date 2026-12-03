@@ -19,7 +19,15 @@ import { createAuthRouter } from './routes/auth.js';
 import { createHealthRouter, type DatabaseCheck } from './routes/health.js';
 import { createMcpGatewayRouter } from './routes/mcpGateway.js';
 import { createMcpServersRouter } from './routes/mcpServers.js';
+import { createPlaygroundRouter } from './routes/playground.js';
 import { createPoliciesRouter } from './routes/policies.js';
+import { createOpenRouterClient, type ModelClient } from './playground/modelClient.js';
+import {
+  createPlaygroundService,
+  type PlaygroundLimits,
+  type PlaygroundService,
+} from './playground/playgroundService.js';
+import type { RateLimitPolicy } from './middleware/rateLimit.js';
 import { createUpstreamConnector, type UpstreamConnector } from './mcp/upstreamClient.js';
 import { createCredentialCipher } from './security/credentialCipher.js';
 import { createAdminTokenService } from './security/jwt.js';
@@ -34,7 +42,16 @@ export interface AppDependencies {
   connector?: UpstreamConnector;
   /** Overrides gateway limits (tests only). */
   gatewayLimits?: Partial<GatewayLimits>;
+  /** Overrides the playground's model client (tests only). */
+  modelClient?: ModelClient;
+  /** Overrides playground limits (tests only). */
+  playgroundLimits?: Partial<PlaygroundLimits>;
+  /** Receives the playground service (tests only, e.g. to await running turns). */
+  onPlayground?: (playground: PlaygroundService) => void;
 }
+
+/** Playground turns (messages and resumes) per administrator. */
+export const PLAYGROUND_TURN_LIMIT: RateLimitPolicy = { windowMs: 60_000, limit: 30 };
 
 export const JSON_BODY_LIMIT = '100kb';
 
@@ -45,6 +62,9 @@ export function createApp({
   checkDatabase,
   connector,
   gatewayLimits,
+  modelClient,
+  playgroundLimits,
+  onPlayground,
 }: AppDependencies): Express {
   const app = express();
 
@@ -111,6 +131,23 @@ export function createApp({
   app.use(createApprovalsRouter({ db, logger, requireAdmin, staleExecutionMs }));
   app.use(createAuditRouter({ db, logger, requireAdmin, staleExecutionMs }));
   app.use(createMcpGatewayRouter({ gateway, requireAgent, logger, limits }));
+
+  const playground = createPlaygroundService({
+    db,
+    logger,
+    gateway,
+    model:
+      modelClient ??
+      (config.OPENROUTER_API_KEY
+        ? createOpenRouterClient({ apiKey: config.OPENROUTER_API_KEY })
+        : null),
+    defaultModel: config.OPENROUTER_MODEL,
+    extraModels: config.OPENROUTER_MODELS,
+    staleExecutionMs,
+    limits: playgroundLimits,
+  });
+  onPlayground?.(playground);
+  app.use(createPlaygroundRouter({ playground, requireAdmin, turnLimit: PLAYGROUND_TURN_LIMIT }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));

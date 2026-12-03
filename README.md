@@ -10,8 +10,9 @@ tool call is allowed, denied or needs a human's approval, and records what happe
 > agent API key management, upstream MCP connectivity (encrypted credentials,
 > SSRF-protected connection tests and tool discovery), deterministic tool
 > authorization, the authenticated MCP gateway (`POST /mcp`), human approvals with
-> audit logging and statistics, and the administrator dashboard. The AI playground
-> and the bundled demo MCP server are **not implemented yet**.
+> audit logging and statistics, the administrator dashboard, the OpenRouter AI
+> playground and the bundled demo MCP server. Final hardening and release
+> documentation are still to come.
 
 ## Repository layout
 
@@ -19,11 +20,11 @@ tool call is allowed, denied or needs a human's approval, and records what happe
 GateMCP/
   backend/    Express + TypeScript API (Node.js)
   frontend/   React + TypeScript dashboard (Vite, Tailwind CSS)
+  examples/
+    demo-mcp-server/   MCP server with synthetic customer data (five tools)
+    browser-demo/      Playwright walkthrough of the playground (allow, deny, approve)
   README.md
 ```
-
-The planned `examples/` directory (a bundled demo MCP server) will be added with
-the demo stage.
 
 ## Requirements
 
@@ -86,7 +87,7 @@ MCP server record (no credentials), a `demo-agent` agent, and tool policies for
 the demo tools. It prints the demo agent's API key **once**, when the agent is
 first created; only the key's SHA-256 hash is stored. Re-running the seed never
 rotates or re-displays the key. No administrator is seeded. The demo MCP server
-itself is added in a later stage.
+itself lives in `examples/demo-mcp-server` (see [End-to-end demo](#end-to-end-demo)).
 
 ### First administrator (bootstrap)
 
@@ -120,16 +121,17 @@ npm run dev                  # http://localhost:5173
 The dashboard (React, TypeScript, Tailwind CSS, shadcn/ui-style components built on
 Radix, Lucide icons) has these pages:
 
-| Page        | What it does                                                                              |
-| ----------- | ----------------------------------------------------------------------------------------- |
-| Sign in     | Administrator login, plus one-time first-administrator setup with the bootstrap token     |
-| Overview    | Statistics, traffic chart and recent activity from `GET /api/stats` (24h / 7d / 30d)      |
-| MCP servers | Register, edit, test, enable/disable and delete servers; discover tools and input schemas |
-| Agents      | Create, edit, enable/disable, rotate keys and delete agents; new keys are shown once      |
-| Policies    | Create, change and delete policies with a live tool picker; dry-run the policy evaluator  |
-| Approvals   | Review pending requests (exact arguments and hash), approve or reject, inspect outcomes   |
-| Audit logs  | Filterable, paginated audit trail with per-event details                                  |
-| Settings    | Account and session, backend/database health, MCP client configuration snippets           |
+| Page        | What it does                                                                               |
+| ----------- | ------------------------------------------------------------------------------------------ |
+| Sign in     | Administrator login, plus one-time first-administrator setup with the bootstrap token      |
+| Overview    | Statistics, traffic chart and recent activity from `GET /api/stats` (24h / 7d / 30d)       |
+| MCP servers | Register, edit, test, enable/disable and delete servers; discover tools and input schemas  |
+| Agents      | Create, edit, enable/disable, rotate keys and delete agents; new keys are shown once       |
+| Policies    | Create, change and delete policies with a live tool picker; dry-run the policy evaluator   |
+| Approvals   | Review pending requests (exact arguments and hash), approve or reject, inspect outcomes    |
+| Playground  | Chat with an OpenRouter model acting as an agent; see each tool call's decision and result |
+| Audit logs  | Filterable, paginated audit trail with per-event details                                   |
+| Settings    | Account and session, backend/database health, MCP client configuration snippets            |
 
 Security notes:
 
@@ -150,21 +152,24 @@ Security notes:
 Validated at startup with Zod. The process exits with a list of invalid
 variable names (values are never printed) if configuration is wrong.
 
-| Variable                       | Default                 | Description                                                                           |
-| ------------------------------ | ----------------------- | ------------------------------------------------------------------------------------- |
-| `NODE_ENV`                     | `development`           | `development`, `test` or `production`                                                 |
-| `HOST`                         | `127.0.0.1`             | Listen interface. Use `0.0.0.0` only behind a firewall/proxy.                         |
-| `PORT`                         | `4000`                  | Listen port (1–65535)                                                                 |
-| `CORS_ORIGINS`                 | `http://localhost:5173` | Comma-separated bare browser origins. Wildcards are rejected.                         |
-| `LOG_LEVEL`                    | `info`                  | `silent`, `error`, `warn`, `info` or `debug`                                          |
-| `DATABASE_URL`                 | _(required)_            | `postgresql://` connection URL for the application database                           |
-| `JWT_SECRET`                   | _(required)_            | HS256 key for admin sessions; ≥ 32 chars, no placeholders                             |
-| `JWT_TTL_SECONDS`              | `3600`                  | Admin session lifetime (300–86400 seconds)                                            |
-| `ADMIN_BOOTSTRAP_TOKEN`        | _(unset)_               | Authorizes the one-time first-admin bootstrap; unset disables it                      |
-| `TRUST_PROXY`                  | `0`                     | Trusted reverse-proxy hops; sets the client IP for rate limits                        |
-| `CREDENTIAL_ENCRYPTION_KEY`    | _(required)_            | 32 random bytes, base64 (`openssl rand -base64 32`); encrypts upstream credentials    |
-| `CREDENTIAL_ENCRYPTION_KEY_ID` | `v1`                    | Label stored with each ciphertext; change it with the key                             |
-| `MCP_DEV_LOOPBACK_ORIGINS`     | _(empty)_               | **Development only.** Loopback origins exempt from SSRF checks; refused in production |
+| Variable                       | Default                      | Description                                                                           |
+| ------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------- |
+| `NODE_ENV`                     | `development`                | `development`, `test` or `production`                                                 |
+| `HOST`                         | `127.0.0.1`                  | Listen interface. Use `0.0.0.0` only behind a firewall/proxy.                         |
+| `PORT`                         | `4000`                       | Listen port (1–65535)                                                                 |
+| `CORS_ORIGINS`                 | `http://localhost:5173`      | Comma-separated bare browser origins. Wildcards are rejected.                         |
+| `LOG_LEVEL`                    | `info`                       | `silent`, `error`, `warn`, `info` or `debug`                                          |
+| `DATABASE_URL`                 | _(required)_                 | `postgresql://` connection URL for the application database                           |
+| `JWT_SECRET`                   | _(required)_                 | HS256 key for admin sessions; ≥ 32 chars, no placeholders                             |
+| `JWT_TTL_SECONDS`              | `3600`                       | Admin session lifetime (300–86400 seconds)                                            |
+| `ADMIN_BOOTSTRAP_TOKEN`        | _(unset)_                    | Authorizes the one-time first-admin bootstrap; unset disables it                      |
+| `TRUST_PROXY`                  | `0`                          | Trusted reverse-proxy hops; sets the client IP for rate limits                        |
+| `CREDENTIAL_ENCRYPTION_KEY`    | _(required)_                 | 32 random bytes, base64 (`openssl rand -base64 32`); encrypts upstream credentials    |
+| `CREDENTIAL_ENCRYPTION_KEY_ID` | `v1`                         | Label stored with each ciphertext; change it with the key                             |
+| `MCP_DEV_LOOPBACK_ORIGINS`     | _(empty)_                    | **Development only.** Loopback origins exempt from SSRF checks; refused in production |
+| `OPENROUTER_API_KEY`           | _(unset)_                    | Enables the AI playground. Used only by the backend; never sent to the browser        |
+| `OPENROUTER_MODEL`             | `anthropic/claude-haiku-5.5` | Default playground model; it must support tool calling                                |
+| `OPENROUTER_MODELS`            | _(empty)_                    | Comma-separated further OpenRouter model ids administrators may pick                  |
 
 Generate secrets with `openssl rand -base64 48`. `JWT_SECRET` and
 `ADMIN_BOOTSTRAP_TOKEN` must differ. Changing `JWT_SECRET` invalidates every
@@ -259,6 +264,11 @@ credentials are sent with `Cache-Control: no-store`.
 | `POST /api/agent/approvals/:id/execute`                        | agent key       | Execute an approved request, at most once                     |
 | `GET /api/audit-logs?…`                                        | admin           | Audit log (filters below; newest first, keyset pages)         |
 | `GET /api/stats?range=24h\|7d\|30d`                            | admin           | Dashboard statistics computed from the database               |
+| `GET /api/playground/config`                                   | admin           | Whether the playground is enabled, and its models             |
+| `POST /api/playground/sessions`                                | admin + agent   | Start a session (`model?`, `offerUnauthorizedTools?`)         |
+| `GET /api/playground/sessions/:id`                             | admin + agent   | Read a session: transcript, tool calls and status             |
+| `POST /api/playground/sessions/:id/messages`                   | admin + agent   | Send a message (`content`); the turn runs in the background   |
+| `POST /api/playground/sessions/:id/resume`                     | admin + agent   | Resume after every paused call was approved or rejected       |
 
 Send credentials as `Authorization: Bearer <token>`:
 
@@ -432,6 +442,99 @@ if the execute response was lost.
   `errorCode = RESULT_NOT_STORED`.
 - This is **at-most-once** dispatch from GateMCP's side, not exactly-once
   execution: an upstream server can still apply a call whose response was lost.
+
+## AI playground
+
+`backend/src/playground/` and the dashboard's **Playground** page. An
+administrator chats with an [OpenRouter](https://openrouter.ai) model that acts as
+one agent. It is a client of the gateway, not a way around it:
+
+- **Agent identity.** Playground requests need an administrator session _and_ the
+  agent's API key in the `X-Agent-Key` header. The key is held only in the browser
+  tab's memory, is sent on every request, and must match the key the session was
+  started with. Tool calls run as that agent with that key, so approvals are bound
+  to it exactly as for an MCP client. An invalid key is answered with `400
+INVALID_AGENT_KEY` (not 401, which would end the dashboard session).
+- **Same pipeline.** Tools come from the gateway's `tools/list` for the agent, and
+  every model tool call goes through the gateway's `tools/call` (policy, argument
+  validation, rechecks, upstream limits, audit) and approved calls through the same
+  `executeApproval` as `POST /api/agent/approvals/:id/execute`. A tool name the model
+  invents is refused by the gateway like any other.
+- **Demonstrating DENY.** MCP clients never see tools a policy denies. A session
+  may set `offerUnauthorizedTools` so the model is also offered those tools; it can
+  then try them and the gateway refuses (`DENIED_BY_POLICY`). Nothing else changes.
+- **Pause and resume.** When a call needs approval, the turn stops with the call
+  `PENDING_APPROVAL`; it is not executed and the model is not called again. After
+  an administrator approves or rejects every paused call (from the playground's
+  _Review request_ button or the Approvals page), **Resume agent** executes the
+  approved calls once, reports rejected or expired ones to the model as not
+  executed, and continues. Resuming while a request is still pending answers
+  `409 APPROVAL_PENDING`.
+- **Nothing fabricated.** Conversation state is kept on the server, so a browser
+  cannot inject tool results into the model's context. The model sees only real
+  gateway results (truncated to 12,000 characters each, and marked when truncated).
+  Model failures are shown as errors with OpenRouter's code; there is no fallback
+  reply.
+- **Secrets.** The OpenRouter key is read from `OPENROUTER_API_KEY`, sent only to
+  OpenRouter in the `Authorization` header, and never logged or returned. Agent
+  keys and upstream credentials never reach the model. Tool results and tool
+  descriptions are still sent to OpenRouter: use synthetic data or a provider you
+  trust with it.
+
+Limits: 6 model steps and 8 tool calls per step per turn, 120 messages per
+session, 30 turns per minute per administrator, 4,000 characters per message,
+1,024 output tokens per model reply, and 60 seconds per model request. Sessions
+live in the backend's memory: up to 50, discarded after 2 idle hours or when the
+backend restarts (an approval request outlives its session and can still be
+decided and executed through the API). Model output is rendered as plain text.
+
+## End-to-end demo
+
+A complete local walkthrough with synthetic data:
+
+```bash
+# 1. Demo MCP server (127.0.0.1:4100, five tools, synthetic customers)
+cd examples/demo-mcp-server && npm install && npm start
+
+# 2. Backend: in backend/.env set OPENROUTER_API_KEY and
+#    MCP_DEV_LOOPBACK_ORIGINS=http://127.0.0.1:4100, then:
+cd backend && npm run db:deploy && npm run db:seed   # note the demo agent key
+npm run dev
+# create the first administrator (see "First administrator" above)
+
+# 3. Dashboard
+cd frontend && npm run dev
+```
+
+The seed registers the server as `demo_crm` with these policies for `demo-agent`:
+
+| Tool               | Policy           |
+| ------------------ | ---------------- |
+| `list_customers`   | Allow            |
+| `get_customer`     | Allow            |
+| `update_customer`  | Require approval |
+| `export_customers` | Require approval |
+| `delete_customer`  | Deny             |
+
+Open **Playground**, paste the demo agent key and try _"Delete customer cus_006"_
+(blocked) or _"Export all customers as CSV"_ (held; review, approve, resume).
+
+The same walkthrough runs as a script that drives the real dashboard with
+Playwright, checks each decision and saves screenshots to
+`examples/browser-demo/screenshots/`:
+
+```bash
+cd examples/browser-demo
+npm install && npm run install-browser
+GATEMCP_ADMIN_EMAIL=you@example.com GATEMCP_ADMIN_PASSWORD='…' \
+GATEMCP_AGENT_KEY=gmcp_… npm run demo
+```
+
+It uses a real model, so wording differs between runs and a model may decline to
+call a tool; the script then reports the step as not matching rather than
+inventing a result. The demo server's data is in memory and resets on restart.
+Set `DEMO_MCP_TOKEN` to make it require a bearer token (register it with
+`auth: {"type":"BEARER","token":…}`).
 
 ## Audit log and statistics
 

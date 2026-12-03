@@ -24,3 +24,6 @@ npm-debug.log*
 .vscode/*
 !.vscode/extensions.json
 *.swp
+
+# Browser demo output
+examples/browser-demo/screenshots/
