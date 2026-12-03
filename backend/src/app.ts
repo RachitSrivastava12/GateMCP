@@ -12,6 +12,9 @@ import { createAgentSelfRouter } from './routes/agentSelf.js';
 import { createAgentsRouter } from './routes/agents.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createHealthRouter, type DatabaseCheck } from './routes/health.js';
+import { createMcpServersRouter } from './routes/mcpServers.js';
+import { createUpstreamConnector, type UpstreamConnector } from './mcp/upstreamClient.js';
+import { createCredentialCipher } from './security/credentialCipher.js';
 import { createAdminTokenService } from './security/jwt.js';
 
 export interface AppDependencies {
@@ -20,11 +23,19 @@ export interface AppDependencies {
   db: Database;
   /** Resolves when the database is reachable; rejects otherwise. */
   checkDatabase: DatabaseCheck;
+  /** Overrides the upstream MCP connector (tests only). */
+  connector?: UpstreamConnector;
 }
 
 export const JSON_BODY_LIMIT = '100kb';
 
-export function createApp({ config, logger, db, checkDatabase }: AppDependencies): Express {
+export function createApp({
+  config,
+  logger,
+  db,
+  checkDatabase,
+  connector,
+}: AppDependencies): Express {
   const app = express();
 
   app.disable('x-powered-by');
@@ -50,11 +61,26 @@ export function createApp({ config, logger, db, checkDatabase }: AppDependencies
   });
   const requireAdmin = createRequireAdmin({ db, tokens });
   const requireAgent = createRequireAgent({ db, logger });
+  const policy = { devLoopbackOrigins: config.MCP_DEV_LOOPBACK_ORIGINS };
+  const cipher = createCredentialCipher(
+    config.CREDENTIAL_ENCRYPTION_KEY,
+    config.CREDENTIAL_ENCRYPTION_KEY_ID,
+  );
 
   app.use(createHealthRouter(checkDatabase));
   app.use(createAuthRouter({ config, db, tokens, requireAdmin }));
   app.use(createAgentsRouter({ db, requireAdmin }));
   app.use(createAgentSelfRouter({ requireAgent }));
+  app.use(
+    createMcpServersRouter({
+      db,
+      logger,
+      cipher,
+      policy,
+      connector: connector ?? createUpstreamConnector({ policy }),
+      requireAdmin,
+    }),
+  );
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));

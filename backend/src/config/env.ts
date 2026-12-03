@@ -69,6 +69,70 @@ const strongSecret = z
   .refine((value) => !PLACEHOLDER_PATTERN.test(value), 'Looks like a placeholder value')
   .refine((value) => new Set(value).size >= 12, 'Has too little character variety');
 
+/**
+ * AES-256-GCM key for upstream MCP credentials: exactly 32 random bytes,
+ * base64-encoded (`openssl rand -base64 32`). The decoded key is returned.
+ */
+const encryptionKey = z
+  .string()
+  .trim()
+  .transform((value, ctx) => {
+    const isBase64 = /^[A-Za-z0-9+/]{43}=$/.test(value);
+    const key = isBase64 ? Buffer.from(value, 'base64') : Buffer.alloc(0);
+    if (key.length !== 32) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Must be 32 bytes, base64-encoded (generate one with: openssl rand -base64 32)',
+      });
+      return z.NEVER;
+    }
+    // A random 32-byte key has ~28 distinct byte values; this rejects
+    // hand-typed or repeated-pattern keys such as all zeros.
+    if (new Set(key).size < 16) {
+      ctx.addIssue({ code: 'custom', message: 'Has too little entropy; generate a random key' });
+      return z.NEVER;
+    }
+    return key;
+  });
+
+/**
+ * Development-only exception to the upstream SSRF policy: exact loopback
+ * origins (http or https, IP literal, explicit port) that may be contacted,
+ * e.g. the bundled demo MCP server at http://127.0.0.1:4100.
+ */
+const loopbackOriginList = z
+  .string()
+  .trim()
+  .transform((value, ctx) => {
+    const origins: string[] = [];
+    for (const raw of value.split(',')) {
+      const candidate = raw.trim();
+      if (candidate === '') continue;
+      let url: URL | undefined;
+      try {
+        url = new URL(candidate);
+      } catch {
+        url = undefined;
+      }
+      const valid =
+        url !== undefined &&
+        (url.protocol === 'http:' || url.protocol === 'https:') &&
+        (url.hostname === '127.0.0.1' || url.hostname === '[::1]') &&
+        url.port !== '' &&
+        url.origin === candidate.replace(/\/$/, '');
+      if (!valid || url === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'Each entry must be a bare loopback origin with an explicit port, e.g. http://127.0.0.1:4100',
+        });
+        return z.NEVER;
+      }
+      origins.push(url.origin);
+    }
+    return [...new Set(origins)];
+  });
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().trim().min(1).default('127.0.0.1'),
@@ -90,6 +154,19 @@ export const envSchema = z.object({
   ),
   /** Number of trusted reverse-proxy hops in front of the API (0 = none). */
   TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+  /** Decoded AES-256-GCM key for upstream MCP credentials. Never stored in the database. */
+  CREDENTIAL_ENCRYPTION_KEY: encryptionKey,
+  /** Identifies CREDENTIAL_ENCRYPTION_KEY; stored next to each ciphertext. */
+  CREDENTIAL_ENCRYPTION_KEY_ID: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9._-]{1,32}$/, 'Must be 1-32 letters, digits, dots, hyphens or underscores')
+    .default('v1'),
+  /**
+   * Loopback origins exempt from the upstream SSRF policy. Development and
+   * test only; refused when NODE_ENV=production.
+   */
+  MCP_DEV_LOOPBACK_ORIGINS: loopbackOriginList.default([]),
 });
 
 const configSchema = envSchema.superRefine((config, ctx) => {
@@ -98,6 +175,13 @@ const configSchema = envSchema.superRefine((config, ctx) => {
       code: 'custom',
       path: ['ADMIN_BOOTSTRAP_TOKEN'],
       message: 'Must differ from JWT_SECRET',
+    });
+  }
+  if (config.NODE_ENV === 'production' && config.MCP_DEV_LOOPBACK_ORIGINS.length > 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['MCP_DEV_LOOPBACK_ORIGINS'],
+      message: 'Is a development-only setting and must be empty in production',
     });
   }
 });

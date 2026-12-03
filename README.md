@@ -8,10 +8,12 @@ tool call is allowed, denied or needs a human's approval, and records what happe
 > **Status: early development.** Implemented so far: the application foundation
 > (Express API with configuration validation, centralized error handling and a
 > health endpoint; React/Vite/Tailwind frontend that reports backend health), the
-> PostgreSQL schema and persistence layer, and administrator authentication with
-> agent API key management. MCP connectivity, tool policies, the MCP gateway, the
-> approval workflow, audit logging endpoints, the dashboard pages and the AI
-> playground are **not implemented yet**.
+> PostgreSQL schema and persistence layer, administrator authentication with
+> agent API key management, and upstream MCP connectivity (server registration,
+> encrypted credentials, SSRF-protected connection tests and tool discovery). Tool
+> policies, the MCP gateway (agents cannot call upstream tools yet), the approval
+> workflow, audit logging endpoints, the dashboard pages and the AI playground are
+> **not implemented yet**.
 
 ## Repository layout
 
@@ -63,8 +65,9 @@ to run unless that database's name ends in `_test` and differs from
 ```bash
 cd backend
 npm install            # also generates the Prisma client
-cp .env.example .env   # set DATABASE_URL, TEST_DATABASE_URL, JWT_SECRET and,
-                       # for first-time setup, ADMIN_BOOTSTRAP_TOKEN
+cp .env.example .env   # set DATABASE_URL, TEST_DATABASE_URL, JWT_SECRET,
+                       # CREDENTIAL_ENCRYPTION_KEY and, for first-time setup,
+                       # ADMIN_BOOTSTRAP_TOKEN
 npm run db:deploy      # apply migrations to DATABASE_URL
 npm run db:seed        # optional: demo server, demo agent and policies
 npm run dev            # http://127.0.0.1:4000
@@ -125,18 +128,21 @@ The page shows whether the backend at `VITE_API_BASE_URL` is reachable.
 Validated at startup with Zod. The process exits with a list of invalid
 variable names (values are never printed) if configuration is wrong.
 
-| Variable                | Default                 | Description                                                      |
-| ----------------------- | ----------------------- | ---------------------------------------------------------------- |
-| `NODE_ENV`              | `development`           | `development`, `test` or `production`                            |
-| `HOST`                  | `127.0.0.1`             | Listen interface. Use `0.0.0.0` only behind a firewall/proxy.    |
-| `PORT`                  | `4000`                  | Listen port (1–65535)                                            |
-| `CORS_ORIGINS`          | `http://localhost:5173` | Comma-separated bare browser origins. Wildcards are rejected.    |
-| `LOG_LEVEL`             | `info`                  | `silent`, `error`, `warn`, `info` or `debug`                     |
-| `DATABASE_URL`          | _(required)_            | `postgresql://` connection URL for the application database      |
-| `JWT_SECRET`            | _(required)_            | HS256 key for admin sessions; ≥ 32 chars, no placeholders        |
-| `JWT_TTL_SECONDS`       | `3600`                  | Admin session lifetime (300–86400 seconds)                       |
-| `ADMIN_BOOTSTRAP_TOKEN` | _(unset)_               | Authorizes the one-time first-admin bootstrap; unset disables it |
-| `TRUST_PROXY`           | `0`                     | Trusted reverse-proxy hops; sets the client IP for rate limits   |
+| Variable                       | Default                 | Description                                                                           |
+| ------------------------------ | ----------------------- | ------------------------------------------------------------------------------------- |
+| `NODE_ENV`                     | `development`           | `development`, `test` or `production`                                                 |
+| `HOST`                         | `127.0.0.1`             | Listen interface. Use `0.0.0.0` only behind a firewall/proxy.                         |
+| `PORT`                         | `4000`                  | Listen port (1–65535)                                                                 |
+| `CORS_ORIGINS`                 | `http://localhost:5173` | Comma-separated bare browser origins. Wildcards are rejected.                         |
+| `LOG_LEVEL`                    | `info`                  | `silent`, `error`, `warn`, `info` or `debug`                                          |
+| `DATABASE_URL`                 | _(required)_            | `postgresql://` connection URL for the application database                           |
+| `JWT_SECRET`                   | _(required)_            | HS256 key for admin sessions; ≥ 32 chars, no placeholders                             |
+| `JWT_TTL_SECONDS`              | `3600`                  | Admin session lifetime (300–86400 seconds)                                            |
+| `ADMIN_BOOTSTRAP_TOKEN`        | _(unset)_               | Authorizes the one-time first-admin bootstrap; unset disables it                      |
+| `TRUST_PROXY`                  | `0`                     | Trusted reverse-proxy hops; sets the client IP for rate limits                        |
+| `CREDENTIAL_ENCRYPTION_KEY`    | _(required)_            | 32 random bytes, base64 (`openssl rand -base64 32`); encrypts upstream credentials    |
+| `CREDENTIAL_ENCRYPTION_KEY_ID` | `v1`                    | Label stored with each ciphertext; change it with the key                             |
+| `MCP_DEV_LOOPBACK_ORIGINS`     | _(empty)_               | **Development only.** Loopback origins exempt from SSRF checks; refused in production |
 
 Generate secrets with `openssl rand -base64 48`. `JWT_SECRET` and
 `ADMIN_BOOTSTRAP_TOKEN` must differ. Changing `JWT_SECRET` invalidates every
@@ -191,21 +197,30 @@ All bodies are JSON. Errors have the shape
 `{"error":{"code","message","details?","requestId"}}`. Responses that carry
 credentials are sent with `Cache-Control: no-store`.
 
-| Method & path                     | Auth            | Purpose                                                     |
-| --------------------------------- | --------------- | ----------------------------------------------------------- |
-| `GET /health`                     | none            | Liveness and database reachability                          |
-| `POST /api/auth/bootstrap`        | bootstrap token | Create the first administrator (one time)                   |
-| `POST /api/auth/login`            | none            | Exchange email + password for an admin session token        |
-| `GET /api/auth/me`                | admin           | Current administrator                                       |
-| `GET /api/agents?status=`         | admin           | List agents (`ACTIVE` / `DISABLED` filter)                  |
-| `POST /api/agents`                | admin           | Create an agent; the response includes its API key **once** |
-| `GET /api/agents/:id`             | admin           | Get one agent                                               |
-| `PATCH /api/agents/:id`           | admin           | Update `name` and/or `description`                          |
-| `POST /api/agents/:id/disable`    | admin           | Disable an agent (its key is refused with 403)              |
-| `POST /api/agents/:id/enable`     | admin           | Re-enable an agent                                          |
-| `POST /api/agents/:id/rotate-key` | admin           | Issue a new key; the old key stops working immediately      |
-| `DELETE /api/agents/:id`          | admin           | Delete an agent (audit history is kept)                     |
-| `GET /api/agent/me`               | agent key       | Which agent a key belongs to                                |
+| Method & path                       | Auth            | Purpose                                                     |
+| ----------------------------------- | --------------- | ----------------------------------------------------------- |
+| `GET /health`                       | none            | Liveness and database reachability                          |
+| `POST /api/auth/bootstrap`          | bootstrap token | Create the first administrator (one time)                   |
+| `POST /api/auth/login`              | none            | Exchange email + password for an admin session token        |
+| `GET /api/auth/me`                  | admin           | Current administrator                                       |
+| `GET /api/agents?status=`           | admin           | List agents (`ACTIVE` / `DISABLED` filter)                  |
+| `POST /api/agents`                  | admin           | Create an agent; the response includes its API key **once** |
+| `GET /api/agents/:id`               | admin           | Get one agent                                               |
+| `PATCH /api/agents/:id`             | admin           | Update `name` and/or `description`                          |
+| `POST /api/agents/:id/disable`      | admin           | Disable an agent (its key is refused with 403)              |
+| `POST /api/agents/:id/enable`       | admin           | Re-enable an agent                                          |
+| `POST /api/agents/:id/rotate-key`   | admin           | Issue a new key; the old key stops working immediately      |
+| `DELETE /api/agents/:id`            | admin           | Delete an agent (audit history is kept)                     |
+| `GET /api/agent/me`                 | agent key       | Which agent a key belongs to                                |
+| `GET /api/mcp-servers?status=`      | admin           | List upstream MCP servers                                   |
+| `POST /api/mcp-servers`             | admin           | Register a server (name, namespace, url, auth)              |
+| `GET /api/mcp-servers/:id`          | admin           | Get one server                                              |
+| `PATCH /api/mcp-servers/:id`        | admin           | Update `name`, `description`, `url` and/or `auth`           |
+| `POST /api/mcp-servers/:id/disable` | admin           | Disable a server (no outbound traffic while disabled)       |
+| `POST /api/mcp-servers/:id/enable`  | admin           | Re-enable a server                                          |
+| `DELETE /api/mcp-servers/:id`       | admin           | Delete a server (its policies and approvals cascade)        |
+| `POST /api/mcp-servers/:id/test`    | admin           | Connect, initialize and list tools; returns `{ok, ...}`     |
+| `GET /api/mcp-servers/:id/tools`    | admin           | Discover the server's tools and input schemas (live)        |
 
 Send credentials as `Authorization: Bearer <token>`:
 
@@ -213,6 +228,40 @@ Send credentials as `Authorization: Bearer <token>`:
 - **Agent** routes need an agent API key (`gmcp_…`).
 
 Neither credential works on the other kind of route.
+
+### Registering an upstream MCP server
+
+```bash
+curl -X POST http://127.0.0.1:4000/api/mcp-servers \
+  -H "Authorization: Bearer <admin token>" -H "Content-Type: application/json" \
+  -d '{"name":"Remote CRM","namespace":"remote_crm","url":"https://mcp.example.com/mcp",
+       "auth":{"type":"BEARER","token":"<upstream token>"}}'
+```
+
+`auth` is one of:
+
+- `{"type":"NONE"}` (the default),
+- `{"type":"BEARER","token":"…"}`, sent as `Authorization: Bearer …`,
+- `{"type":"CUSTOM_HEADER","headerName":"X-Api-Key","value":"…"}`.
+
+Responses report `authType`, `authHeaderName` and `hasCredential`; the credential
+and its ciphertext are never returned. The `namespace` cannot be changed after
+creation. Only Streamable HTTP servers are supported.
+
+Tools are discovered live on each request and not stored. Discovery is for
+administrators only; agents cannot execute upstream tools until the gateway stage.
+
+Upstream failures use stable codes prefixed with `UPSTREAM_`:
+
+- `INVALID_URL`, `BLOCKED_ADDRESS`, `DNS_FAILURE` and `CONNECTION_FAILED`
+- `TIMEOUT`, `REDIRECT` and `RESPONSE_TOO_LARGE`
+- `AUTH_REJECTED`, `HTTP_ERROR` and `PROTOCOL_ERROR`
+- `TOO_MANY_PAGES`, `REPEATED_CURSOR` and `TOO_MANY_TOOLS`
+- `CREDENTIAL_UNAVAILABLE`
+
+`/tools` returns these as HTTP errors: 502 in general, 504 for timeouts and 409
+when the stored credential cannot be decrypted. `/test` always answers 200, with
+`{"result":{"ok":false,"error":{…}}}` on failure.
 
 ## Data model
 
@@ -236,8 +285,7 @@ Prisma cannot express them:
   key cannot be stored by mistake.
 - **Upstream credentials:** stored only as AES-256-GCM ciphertext, IV (12 bytes),
   auth tag (16 bytes) and key ID. All four are set together or are all NULL, and
-  they must agree with `authType`. The encryption itself is implemented in a later
-  stage.
+  they must agree with `authType`.
 - **Approval binding:** agent, server, tool, arguments, arguments hash and expiry
   are immutable after insert.
 - **Approval lifecycle:** a trigger only allows
@@ -276,6 +324,84 @@ timestamps without an offset, which a non-UTC server would otherwise misread.
 - HTTP header and request timeouts on the Node.js server.
 - Database connection and statement timeouts; database invariants as described above.
 
+### Upstream MCP connections
+
+- **SSRF protection.** Applied on every outbound request, not only at
+  registration:
+  - URLs must be `https`, without embedded credentials or a fragment.
+  - The host name is resolved, and the request is refused if **any** resolved
+    address is not public.
+  - The socket then connects to the validated address itself, so a second,
+    different DNS answer (DNS rebinding) is never used. TLS still verifies the
+    certificate against the host name.
+  - Requests may only go to the server's own origin.
+- **Blocked addresses:**
+  - IPv4 special-purpose ranges: loopback, private, CGNAT, link-local (including
+    cloud metadata at `169.254.169.254`), documentation, benchmarking, multicast
+    and reserved.
+  - Every IPv6 address outside global unicast `2000::/3`, plus documentation,
+    Teredo/ORCHID and 6to4 inside it. This covers unique-local addresses, so the
+    AWS IPv6 metadata endpoint `fd00:ec2::254` is blocked.
+  - IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) are judged by the IPv4 address
+    they embed. IP literals in any notation (decimal, hex, IPv6) are normalized first.
+- **No redirects.** A 3xx response fails the request without being followed.
+- **Deadlines and limits:**
+  - Response headers must arrive within 10 s.
+  - The whole operation must finish within 15 s, including initialization, every
+    page and every response body.
+  - Responses are limited to 2 MiB each, and discovery to 20 pages and 1,000 tools.
+  - Repeated pagination cursors stop discovery.
+  - Malformed or unexpected responses fail with `UPSTREAM_PROTOCOL_ERROR`.
+- **Connections:**
+  - Each operation opens a short-lived MCP session and terminates it with
+    `DELETE`, whether it succeeds or fails. The client is then closed.
+  - There is no connection pool or keep-alive. The optional standalone SSE stream
+    is never opened.
+  - Nothing is retried automatically.
+- **Disabled servers** are never contacted.
+- **Errors** returned to clients use fixed messages written by GateMCP. Upstream
+  response text is never returned or logged. Failures are logged by server ID,
+  code and upstream HTTP status only.
+- **Development exception.** `MCP_DEV_LOOPBACK_ORIGINS` lists exact loopback
+  origins (for example the bundled demo server at `http://127.0.0.1:4100`) that
+  may be contacted over http. It accepts only `127.0.0.1` or `[::1]` with an
+  explicit port, and the configuration is rejected when `NODE_ENV=production`.
+
+### Upstream credential encryption
+
+- **Algorithm and key.** AES-256-GCM with a 32-byte key from
+  `CREDENTIAL_ENCRYPTION_KEY`. The key is validated at startup, kept only in
+  process memory and never written to the database or logs.
+- **Storage.** Each encryption uses a fresh random 96-bit IV. Ciphertext, IV,
+  auth tag and key ID go into the existing `McpServer` credential columns.
+- **Binding.** The ciphertext is bound by authenticated associated data to the
+  server's ID, its URL origin, its auth type and its header name:
+  - A credential copied to another server row fails to decrypt.
+  - So does one left in place after the URL is pointed at a different origin
+    directly in the database. It fails closed and is never sent.
+- **Changing origin.** Through the API, changing a server's URL to a different
+  origin while a credential is stored is refused (`409
+CREDENTIAL_REENTRY_REQUIRED`) unless new `auth` is supplied in the same request.
+- **Header names.** Custom auth header names must be letters, digits and hyphens.
+  Reserved names are refused: framing, hop-by-hop, cookie, `Authorization`,
+  `Host`, `Mcp-*`, `Proxy-*`, `Sec-*` and `X-Forwarded-*`. Credential values must
+  be printable ASCII without line breaks.
+
+**Key management and rotation limitations.**
+
+- **Back the key up.** Losing `CREDENTIAL_ENCRYPTION_KEY` makes every stored
+  upstream credential unrecoverable, and the credentials must be re-entered.
+- **Only one key is active.** There is no automatic re-encryption or multi-key
+  decryption. To rotate:
+  1. Set a new key and a new `CREDENTIAL_ENCRYPTION_KEY_ID`.
+  2. Re-enter each server's `auth`. Until then, those servers report
+     `UPSTREAM_CREDENTIAL_UNAVAILABLE`.
+- **Database access alone is not enough.** Anyone with database access but
+  without the key cannot read credentials. Anyone with both can.
+- **Keep the key apart from the data.** Store it in a secret manager or a
+  restricted environment file, never in the repository, a database dump or
+  frontend configuration.
+
 ### Authentication
 
 - **Passwords**
@@ -309,7 +435,8 @@ timestamps without an offset, which a non-UTC server would otherwise misread.
   - The counters are kept in memory, per process. Set `TRUST_PROXY` correctly
     when running behind a reverse proxy.
 - **Logging**
-  - Passwords, tokens, API keys and authorization headers are never logged.
+  - Passwords, tokens, API keys, upstream credentials, outbound headers and the
+    encryption key are never logged.
   - Database errors are logged by name and code only, because their messages can
     quote query arguments.
 

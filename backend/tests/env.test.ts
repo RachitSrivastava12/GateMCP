@@ -4,7 +4,9 @@ import { ConfigError, loadConfig } from '../src/config/env.js';
 const DATABASE_URL = 'postgresql://user:pw@localhost:5432/gatemcp_dev';
 const JWT_SECRET = 'tJ9#qL2vR8wZ4mN6pX1sB7cF3hK5yD0gUaEoIi';
 const BOOTSTRAP = 'bT4!rW8nQ2zM6kV0jH3sL9fG1dP5aYcXeUoNi';
-const REQUIRED = { DATABASE_URL, JWT_SECRET };
+const KEY_BYTES = Buffer.from(Array.from({ length: 32 }, (_, i) => (i * 73 + 5) % 256));
+const CREDENTIAL_ENCRYPTION_KEY = KEY_BYTES.toString('base64');
+const REQUIRED = { DATABASE_URL, JWT_SECRET, CREDENTIAL_ENCRYPTION_KEY };
 
 describe('loadConfig', () => {
   it('applies safe defaults when optional variables are absent', () => {
@@ -19,22 +21,25 @@ describe('loadConfig', () => {
       JWT_TTL_SECONDS: 3600,
       ADMIN_BOOTSTRAP_TOKEN: undefined,
       TRUST_PROXY: 0,
+      CREDENTIAL_ENCRYPTION_KEY: KEY_BYTES,
+      CREDENTIAL_ENCRYPTION_KEY_ID: 'v1',
+      MCP_DEV_LOOPBACK_ORIGINS: [],
     });
   });
 
   it('requires DATABASE_URL', () => {
-    expect(() => loadConfig({ JWT_SECRET })).toThrow(/DATABASE_URL/);
+    expect(() => loadConfig({ JWT_SECRET, CREDENTIAL_ENCRYPTION_KEY })).toThrow(/DATABASE_URL/);
   });
 
   it.each(['mysql://localhost/db', 'not a url', 'http://localhost:5432/db'])(
     'rejects non-PostgreSQL DATABASE_URL %j',
     (url) => {
-      expect(() => loadConfig({ JWT_SECRET, DATABASE_URL: url })).toThrow(/DATABASE_URL/);
+      expect(() => loadConfig({ ...REQUIRED, DATABASE_URL: url })).toThrow(/DATABASE_URL/);
     },
   );
 
   it('accepts both postgres:// and postgresql:// schemes', () => {
-    expect(loadConfig({ JWT_SECRET, DATABASE_URL: 'postgres://localhost/x' }).DATABASE_URL).toBe(
+    expect(loadConfig({ ...REQUIRED, DATABASE_URL: 'postgres://localhost/x' }).DATABASE_URL).toBe(
       'postgres://localhost/x',
     );
   });
@@ -99,7 +104,7 @@ describe('loadConfig', () => {
 
   describe('JWT_SECRET', () => {
     it('is required', () => {
-      expect(() => loadConfig({ DATABASE_URL })).toThrow(/JWT_SECRET/);
+      expect(() => loadConfig({ DATABASE_URL, CREDENTIAL_ENCRYPTION_KEY })).toThrow(/JWT_SECRET/);
     });
 
     it.each([
@@ -108,7 +113,7 @@ describe('loadConfig', () => {
       ['placeholder word', 'my-super-SECRET-value-0123456789-abcdef'],
       ['low variety', 'abababababababababababababababababab'],
     ])('rejects a weak secret (%s)', (_label, secret) => {
-      expect(() => loadConfig({ DATABASE_URL, JWT_SECRET: secret })).toThrow(/JWT_SECRET/);
+      expect(() => loadConfig({ ...REQUIRED, JWT_SECRET: secret })).toThrow(/JWT_SECRET/);
     });
 
     it('bounds the token lifetime', () => {
@@ -144,5 +149,84 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...REQUIRED, TRUST_PROXY: '1' }).TRUST_PROXY).toBe(1);
     expect(() => loadConfig({ ...REQUIRED, TRUST_PROXY: 'true' })).toThrow(/TRUST_PROXY/);
     expect(() => loadConfig({ ...REQUIRED, TRUST_PROXY: '-1' })).toThrow(/TRUST_PROXY/);
+  });
+
+  describe('CREDENTIAL_ENCRYPTION_KEY', () => {
+    it('is required', () => {
+      expect(() => loadConfig({ DATABASE_URL, JWT_SECRET })).toThrow(/CREDENTIAL_ENCRYPTION_KEY/);
+    });
+
+    it.each([
+      ['empty', ''],
+      ['too short', Buffer.alloc(16, 7).toString('base64')],
+      ['too long', Buffer.from(Array.from({ length: 48 }, (_, i) => i)).toString('base64')],
+      ['not base64', 'x'.repeat(43) + '!'],
+      ['hex instead of base64', KEY_BYTES.toString('hex')],
+      ['all zeros', Buffer.alloc(32).toString('base64')],
+      [
+        'repeating pattern',
+        Buffer.from(Array.from({ length: 32 }, (_, i) => i % 4)).toString('base64'),
+      ],
+    ])('rejects a bad key (%s) without echoing it', (_label, key) => {
+      try {
+        loadConfig({ ...REQUIRED, CREDENTIAL_ENCRYPTION_KEY: key });
+        expect.unreachable('loadConfig should have thrown');
+      } catch (error) {
+        const message = (error as Error).message;
+        expect(message).toContain('CREDENTIAL_ENCRYPTION_KEY');
+        if (key !== '') expect(message).not.toContain(key);
+      }
+    });
+
+    it('validates the key id', () => {
+      expect(
+        loadConfig({ ...REQUIRED, CREDENTIAL_ENCRYPTION_KEY_ID: '2026-12' })
+          .CREDENTIAL_ENCRYPTION_KEY_ID,
+      ).toBe('2026-12');
+      for (const bad of ['', 'has space', 'x'.repeat(33)]) {
+        expect(() => loadConfig({ ...REQUIRED, CREDENTIAL_ENCRYPTION_KEY_ID: bad })).toThrow(
+          /CREDENTIAL_ENCRYPTION_KEY_ID/,
+        );
+      }
+    });
+  });
+
+  describe('MCP_DEV_LOOPBACK_ORIGINS', () => {
+    it('accepts exact loopback origins with ports', () => {
+      expect(
+        loadConfig({
+          ...REQUIRED,
+          MCP_DEV_LOOPBACK_ORIGINS: 'http://127.0.0.1:4100, http://[::1]:4100/',
+        }).MCP_DEV_LOOPBACK_ORIGINS,
+      ).toEqual(['http://127.0.0.1:4100', 'http://[::1]:4100']);
+    });
+
+    it.each([
+      'http://localhost:4100',
+      'http://127.0.0.1',
+      'http://10.0.0.1:4100',
+      'http://169.254.169.254:80',
+      'http://127.0.0.1:4100/mcp',
+      'http://user:pw@127.0.0.1:4100',
+      '*',
+    ])('rejects %j', (origin) => {
+      expect(() => loadConfig({ ...REQUIRED, MCP_DEV_LOOPBACK_ORIGINS: origin })).toThrow(
+        /MCP_DEV_LOOPBACK_ORIGINS/,
+      );
+    });
+
+    it('is refused in production', () => {
+      expect(() =>
+        loadConfig({
+          ...REQUIRED,
+          NODE_ENV: 'production',
+          MCP_DEV_LOOPBACK_ORIGINS: 'http://127.0.0.1:4100',
+        }),
+      ).toThrow(/MCP_DEV_LOOPBACK_ORIGINS: Is a development-only setting/);
+      expect(
+        loadConfig({ ...REQUIRED, NODE_ENV: 'production', MCP_DEV_LOOPBACK_ORIGINS: '' })
+          .MCP_DEV_LOOPBACK_ORIGINS,
+      ).toEqual([]);
+    });
   });
 });
