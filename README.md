@@ -7,10 +7,11 @@ tool call is allowed, denied or needs a human's approval, and records what happe
 
 > **Status: early development.** Implemented so far: the application foundation
 > (Express API with configuration validation, centralized error handling and a
-> health endpoint; React/Vite/Tailwind frontend that reports backend health) and
-> the PostgreSQL schema and persistence layer. Authentication, MCP connectivity,
-> policy evaluation, the approval workflow, audit logging endpoints and the AI
-> playground are **not implemented yet**: the tables exist, but no API uses them.
+> health endpoint; React/Vite/Tailwind frontend that reports backend health), the
+> PostgreSQL schema and persistence layer, and administrator authentication with
+> agent API key management. MCP connectivity, tool policies, the MCP gateway, the
+> approval workflow, audit logging endpoints, the dashboard pages and the AI
+> playground are **not implemented yet**.
 
 ## Repository layout
 
@@ -26,7 +27,8 @@ the demo stage.
 
 ## Requirements
 
-- Node.js 22.12 or later (developed on Node.js 24)
+- Node.js 24.7 or later for the backend; it uses Node's built-in Argon2id
+  (`crypto.argon2`). The frontend needs Node.js 22.12 or later.
 - npm 10 or later
 - PostgreSQL 13 or later (developed on PostgreSQL 16). Docker is not required.
 
@@ -61,7 +63,8 @@ to run unless that database's name ends in `_test` and differs from
 ```bash
 cd backend
 npm install            # also generates the Prisma client
-cp .env.example .env   # then set DATABASE_URL and TEST_DATABASE_URL
+cp .env.example .env   # set DATABASE_URL, TEST_DATABASE_URL, JWT_SECRET and,
+                       # for first-time setup, ADMIN_BOOTSTRAP_TOKEN
 npm run db:deploy      # apply migrations to DATABASE_URL
 npm run db:seed        # optional: demo server, demo agent and policies
 npm run dev            # http://127.0.0.1:4000
@@ -84,6 +87,26 @@ first created; only the key's SHA-256 hash is stored. Re-running the seed never
 rotates or re-displays the key. No administrator is seeded. The demo MCP server
 itself is added in a later stage.
 
+### First administrator (bootstrap)
+
+There is no public registration. The first administrator is created once, by
+someone who holds `ADMIN_BOOTSTRAP_TOKEN`:
+
+```bash
+# in backend/.env:  ADMIN_BOOTSTRAP_TOKEN=$(openssl rand -base64 48)
+curl -X POST http://127.0.0.1:4000/api/auth/bootstrap \
+  -H "Content-Type: application/json" \
+  -H "X-Bootstrap-Token: <your ADMIN_BOOTSTRAP_TOKEN>" \
+  -d '{"email":"you@example.com","password":"<at least 12 characters>"}'
+```
+
+- Once an administrator exists, bootstrap is refused (`409 ALREADY_BOOTSTRAPPED`),
+  even when several requests race.
+- Remove `ADMIN_BOOTSTRAP_TOKEN` afterwards. With it unset, the endpoint answers
+  `403 BOOTSTRAP_DISABLED`.
+- This is a single-administrator MVP. There are no endpoints for adding
+  administrators or changing passwords yet.
+
 ### Frontend
 
 ```bash
@@ -102,14 +125,22 @@ The page shows whether the backend at `VITE_API_BASE_URL` is reachable.
 Validated at startup with Zod. The process exits with a list of invalid
 variable names (values are never printed) if configuration is wrong.
 
-| Variable       | Default                 | Description                                                   |
-| -------------- | ----------------------- | ------------------------------------------------------------- |
-| `NODE_ENV`     | `development`           | `development`, `test` or `production`                         |
-| `HOST`         | `127.0.0.1`             | Listen interface. Use `0.0.0.0` only behind a firewall/proxy. |
-| `PORT`         | `4000`                  | Listen port (1–65535)                                         |
-| `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated bare browser origins. Wildcards are rejected. |
-| `LOG_LEVEL`    | `info`                  | `silent`, `error`, `warn`, `info` or `debug`                  |
-| `DATABASE_URL` | _(required)_            | `postgresql://` connection URL for the application database   |
+| Variable                | Default                 | Description                                                      |
+| ----------------------- | ----------------------- | ---------------------------------------------------------------- |
+| `NODE_ENV`              | `development`           | `development`, `test` or `production`                            |
+| `HOST`                  | `127.0.0.1`             | Listen interface. Use `0.0.0.0` only behind a firewall/proxy.    |
+| `PORT`                  | `4000`                  | Listen port (1–65535)                                            |
+| `CORS_ORIGINS`          | `http://localhost:5173` | Comma-separated bare browser origins. Wildcards are rejected.    |
+| `LOG_LEVEL`             | `info`                  | `silent`, `error`, `warn`, `info` or `debug`                     |
+| `DATABASE_URL`          | _(required)_            | `postgresql://` connection URL for the application database      |
+| `JWT_SECRET`            | _(required)_            | HS256 key for admin sessions; ≥ 32 chars, no placeholders        |
+| `JWT_TTL_SECONDS`       | `3600`                  | Admin session lifetime (300–86400 seconds)                       |
+| `ADMIN_BOOTSTRAP_TOKEN` | _(unset)_               | Authorizes the one-time first-admin bootstrap; unset disables it |
+| `TRUST_PROXY`           | `0`                     | Trusted reverse-proxy hops; sets the client IP for rate limits   |
+
+Generate secrets with `openssl rand -base64 48`. `JWT_SECRET` and
+`ADMIN_BOOTSTRAP_TOKEN` must differ. Changing `JWT_SECRET` invalidates every
+administrator session.
 
 `TEST_DATABASE_URL` is read only by the database test suite (see above).
 
@@ -153,6 +184,35 @@ The backend additionally has:
 | `npm run db:seed`     | Seed development data (refuses in production)                 |
 
 The frontend has `npm run preview`, which serves the built bundle.
+
+## API (implemented so far)
+
+All bodies are JSON. Errors have the shape
+`{"error":{"code","message","details?","requestId"}}`. Responses that carry
+credentials are sent with `Cache-Control: no-store`.
+
+| Method & path                     | Auth            | Purpose                                                     |
+| --------------------------------- | --------------- | ----------------------------------------------------------- |
+| `GET /health`                     | none            | Liveness and database reachability                          |
+| `POST /api/auth/bootstrap`        | bootstrap token | Create the first administrator (one time)                   |
+| `POST /api/auth/login`            | none            | Exchange email + password for an admin session token        |
+| `GET /api/auth/me`                | admin           | Current administrator                                       |
+| `GET /api/agents?status=`         | admin           | List agents (`ACTIVE` / `DISABLED` filter)                  |
+| `POST /api/agents`                | admin           | Create an agent; the response includes its API key **once** |
+| `GET /api/agents/:id`             | admin           | Get one agent                                               |
+| `PATCH /api/agents/:id`           | admin           | Update `name` and/or `description`                          |
+| `POST /api/agents/:id/disable`    | admin           | Disable an agent (its key is refused with 403)              |
+| `POST /api/agents/:id/enable`     | admin           | Re-enable an agent                                          |
+| `POST /api/agents/:id/rotate-key` | admin           | Issue a new key; the old key stops working immediately      |
+| `DELETE /api/agents/:id`          | admin           | Delete an agent (audit history is kept)                     |
+| `GET /api/agent/me`               | agent key       | Which agent a key belongs to                                |
+
+Send credentials as `Authorization: Bearer <token>`:
+
+- **Admin** routes need a session token from `/api/auth/login`.
+- **Agent** routes need an agent API key (`gmcp_…`).
+
+Neither credential works on the other kind of route.
 
 ## Data model
 
@@ -215,6 +275,43 @@ timestamps without an offset, which a non-UTC server would otherwise misread.
 - Malformed JSON and validation errors never echo submitted values.
 - HTTP header and request timeouts on the Node.js server.
 - Database connection and statement timeouts; database invariants as described above.
+
+### Authentication
+
+- **Passwords**
+  - Hashed with Argon2id (RFC 9106 second recommended parameters: 64 MiB memory,
+    3 passes, 4 lanes) and stored as PHC strings.
+  - Logins for unknown emails are checked against a dummy hash, and every failure
+    returns the same `401 INVALID_CREDENTIALS`.
+- **Admin sessions**
+  - HS256 JWTs carrying issuer, audience, subject, issued-at, expiry and a token ID.
+  - Verification pins the algorithm, so `none` and other algorithms are rejected,
+    and it checks issuer, audience, `typ` and the required claims.
+  - The administrator must still exist on every request.
+  - Sessions are stateless: there is no logout or revocation list yet, so a token
+    stays valid until it expires (default 1 hour) or `JWT_SECRET` changes.
+- **Bootstrap**
+  - Requires `ADMIN_BOOTSTRAP_TOKEN`, compared in constant time.
+  - The token is checked before anything else, so unauthorized callers learn
+    nothing about whether an administrator already exists.
+  - The admin table is locked during creation, so concurrent requests can create
+    only one administrator.
+- **Agent API keys**
+  - 256-bit random values, shown once on creation or rotation.
+  - Only their SHA-256 hash is stored and used for lookup.
+  - Disabled agents are refused with 403; deleted or rotated keys with 401.
+  - Rotation is a conditional update: of several concurrent rotations exactly one
+    wins, and the others get `409 ROTATION_CONFLICT`.
+- **Brute-force protection**
+  - Failed logins are limited per client IP (20 per 15 minutes) and per target
+    email (5 per 15 minutes).
+  - Bootstrap attempts are limited per IP (10 per 15 minutes).
+  - The counters are kept in memory, per process. Set `TRUST_PROXY` correctly
+    when running behind a reverse proxy.
+- **Logging**
+  - Passwords, tokens, API keys and authorization headers are never logged.
+  - Database errors are logged by name and code only, because their messages can
+    quote query arguments.
 
 ## Known dependency advisories
 

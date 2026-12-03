@@ -41,9 +41,17 @@ export function createLogger(level: LogLevel): Logger {
   };
 }
 
-/** Serializes an error for internal logs without copying arbitrary enumerable properties. */
+/**
+ * Serializes an error for internal logs without copying arbitrary enumerable
+ * properties. Prisma errors are reduced to their name and code: their messages
+ * can quote query arguments (such as password or API key hashes).
+ */
 export function serializeError(error: unknown): LogFields {
   if (error instanceof Error) {
+    if (error.name.startsWith('PrismaClient')) {
+      const code = (error as { code?: unknown }).code;
+      return { errorName: error.name, ...(typeof code === 'string' ? { errorCode: code } : {}) };
+    }
     return { errorName: error.name, errorMessage: error.message, stack: error.stack };
   }
   return { errorName: typeof error };

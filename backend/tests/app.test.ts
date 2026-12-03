@@ -1,17 +1,17 @@
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
-import { loadConfig } from '../src/config/env.js';
+import type { Database } from '../src/db/client.js';
+import { testConfig } from './helpers/testConfig.js';
 import { createTestLogger } from './helpers/testLogger.js';
+
+// These tests never reach a route that queries the database.
+const unusedDb = {} as Database;
 
 function buildApp(checkDatabase: () => Promise<void> = () => Promise.resolve()) {
   const logger = createTestLogger();
-  const config = loadConfig({
-    NODE_ENV: 'test',
-    CORS_ORIGINS: 'http://localhost:5173',
-    DATABASE_URL: 'postgresql://localhost:5432/unused_in_unit_tests',
-  });
-  return { app: createApp({ config, logger, checkDatabase }), logger };
+  const config = testConfig();
+  return { app: createApp({ config, logger, db: unusedDb, checkDatabase }), logger };
 }
 
 describe('GET /health', () => {

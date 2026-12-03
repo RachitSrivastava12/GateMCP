@@ -2,26 +2,35 @@ import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 import type { AppConfig } from './config/env.js';
+import type { Database } from './db/client.js';
 import type { Logger } from './lib/logger.js';
+import { createRequireAdmin } from './middleware/adminAuth.js';
+import { createRequireAgent } from './middleware/agentAuth.js';
 import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { requestId } from './middleware/requestId.js';
+import { createAgentSelfRouter } from './routes/agentSelf.js';
+import { createAgentsRouter } from './routes/agents.js';
+import { createAuthRouter } from './routes/auth.js';
 import { createHealthRouter, type DatabaseCheck } from './routes/health.js';
+import { createAdminTokenService } from './security/jwt.js';
 
 export interface AppDependencies {
   config: AppConfig;
   logger: Logger;
+  db: Database;
   /** Resolves when the database is reachable; rejects otherwise. */
   checkDatabase: DatabaseCheck;
 }
 
 export const JSON_BODY_LIMIT = '100kb';
 
-export function createApp({ config, logger, checkDatabase }: AppDependencies): Express {
+export function createApp({ config, logger, db, checkDatabase }: AppDependencies): Express {
   const app = express();
 
   app.disable('x-powered-by');
-  // The API is not assumed to run behind a proxy unless configured otherwise.
-  app.set('trust proxy', false);
+  // Client IPs (used for rate limiting) come from X-Forwarded-For only for the
+  // configured number of trusted proxy hops.
+  app.set('trust proxy', config.TRUST_PROXY === 0 ? false : config.TRUST_PROXY);
 
   app.use(requestId);
   app.use(helmet());
@@ -35,7 +44,17 @@ export function createApp({ config, logger, checkDatabase }: AppDependencies): E
   );
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
+  const tokens = createAdminTokenService({
+    secret: config.JWT_SECRET,
+    ttlSeconds: config.JWT_TTL_SECONDS,
+  });
+  const requireAdmin = createRequireAdmin({ db, tokens });
+  const requireAgent = createRequireAgent({ db, logger });
+
   app.use(createHealthRouter(checkDatabase));
+  app.use(createAuthRouter({ config, db, tokens, requireAdmin }));
+  app.use(createAgentsRouter({ db, requireAdmin }));
+  app.use(createAgentSelfRouter({ requireAgent }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));

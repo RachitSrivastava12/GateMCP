@@ -25,6 +25,13 @@ export function generateApiKey(): GeneratedApiKey {
   return { key, hash: hashApiKey(key), displayPrefix: key.slice(0, DISPLAY_PREFIX_LENGTH) };
 }
 
+/** Matches the exact shape of keys produced by generateApiKey. */
+export const API_KEY_PATTERN = /^gmcp_[A-Za-z0-9_-]{43}$/;
+
+export function isWellFormedApiKey(value: string): boolean {
+  return API_KEY_PATTERN.test(value);
+}
+
 export function hashApiKey(key: string): string {
   return sha256Hex(key);
 }

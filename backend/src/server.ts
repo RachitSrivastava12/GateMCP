@@ -20,7 +20,7 @@ function main(): void {
 
   const logger = createLogger(config.LOG_LEVEL);
   const db = createDatabase(config.DATABASE_URL);
-  const app = createApp({ config, logger, checkDatabase: () => pingDatabase(db) });
+  const app = createApp({ config, logger, db, checkDatabase: () => pingDatabase(db) });
   const server = createServer(app);
 
   // Bound how long a client may take to send headers and a full request.
