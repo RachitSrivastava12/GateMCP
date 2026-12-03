@@ -8,8 +8,24 @@ async function main(): Promise<void> {
 
   const db = createDatabase(databaseUrl, { maxConnections: 1 });
   try {
-    const result = await seedDevelopmentData(db);
+    const updateDemoPolicies = process.env.SEED_UPDATE_DEMO_POLICIES === 'true';
+    const result = await seedDevelopmentData(db, { updateDemoPolicies });
     process.stdout.write('Seeded demo server, demo agent and tool policies.\n');
+    if (result.differingPolicies.length > 0) {
+      process.stdout.write(
+        updateDemoPolicies
+          ? '\nUpdated existing demo-agent policies to the demo configuration:\n'
+          : '\nThese existing demo-agent policies differ from the demo configuration and were NOT changed:\n',
+      );
+      for (const p of result.differingPolicies) {
+        process.stdout.write(`  ${p.toolName}: ${p.current} -> ${p.demo}\n`);
+      }
+      if (!updateDemoPolicies) {
+        process.stdout.write(
+          'To apply them, change them on the Policies page, or run:\n  SEED_UPDATE_DEMO_POLICIES=true npm run db:seed\n',
+        );
+      }
+    }
     if (result.newAgentApiKey) {
       // Shown exactly once, on creation. Only its hash is stored.
       process.stdout.write(

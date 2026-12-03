@@ -24,8 +24,7 @@ export function EmptyState({
       className={cn('flex flex-col items-center justify-center px-6 py-14 text-center', className)}
     >
       <div className="relative mb-4">
-        <div className="absolute inset-0 rounded-xl bg-primary/20 blur-xl" aria-hidden="true" />
-        <div className="relative flex size-11 items-center justify-center rounded-xl border bg-gradient-to-b from-white/[0.08] to-white/[0.02] text-muted-foreground">
+        <div className="relative flex size-11 items-center justify-center rounded-md border bg-white/[0.035] text-muted-foreground">
           <Icon className="size-5" aria-hidden="true" />
         </div>
       </div>
@@ -55,7 +54,7 @@ export function ErrorState({
       role="alert"
       className={cn('flex flex-col items-center justify-center px-6 py-12 text-center', className)}
     >
-      <div className="mb-3 flex size-10 items-center justify-center rounded-xl border border-destructive/30 bg-destructive/10 text-[oklch(0.72_0.17_25)]">
+      <div className="mb-3 flex size-10 items-center justify-center rounded-md border border-destructive/30 bg-destructive/10 text-destructive">
         <CircleAlert className="size-5" aria-hidden="true" />
       </div>
       <p className="text-sm font-medium">{title}</p>
@@ -96,7 +95,7 @@ export function InlineError({ error, message }: { error?: unknown; message?: str
   return (
     <div
       role="alert"
-      className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-[13px] text-[oklch(0.8_0.12_25)]"
+      className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-[13px] text-destructive"
     >
       <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <span>{message ?? errorMessage(error)}</span>

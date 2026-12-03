@@ -38,14 +38,16 @@ const STEPS = [
   },
   {
     name: 'deny',
-    prompt: 'Use the delete_customer tool to delete customer cus_006.',
-    tool: 'demo_crm__delete_customer',
+    prompt: 'Use the export_customers tool to export all customers as CSV.',
+    tool: 'demo_crm__export_customers',
     expect: { decision: 'DENY', status: 'DENIED' },
   },
   {
+    // update_customer (not delete_customer, which also requires approval) so
+    // the walkthrough can be repeated without changing its outcome.
     name: 'approval',
-    prompt: 'Use the export_customers tool to export all customers as CSV.',
-    tool: 'demo_crm__export_customers',
+    prompt: "Use the update_customer tool to set customer cus_006's plan to enterprise.",
+    tool: 'demo_crm__update_customer',
     expect: { decision: 'REQUIRE_APPROVAL', status: 'PENDING_APPROVAL' },
     approveAndResume: { status: 'EXECUTED' },
   },
@@ -112,7 +114,7 @@ async function main() {
 
   try {
     console.log(`Signing in at ${DASHBOARD_URL}`);
-    await page.goto(DASHBOARD_URL);
+    await page.goto(new URL('/login', DASHBOARD_URL).toString());
     await page.getByLabel('Email').fill(ADMIN_EMAIL);
     await page.getByLabel('Password').fill(ADMIN_PASSWORD);
     await page.getByRole('button', { name: 'Sign in' }).click();

@@ -390,8 +390,8 @@ describe('review regressions', () => {
   it('bounds compilation with the deadline', () => {
     // A legitimate but large schema; with a 5 ms budget its compilation
     // (tens of milliseconds) must be cut off. Restored afterwards.
-    const limits = ARGUMENT_LIMITS as { timeoutMs: number };
-    const original = limits.timeoutMs;
+    const limits = ARGUMENT_LIMITS as { compileTimeoutMs: number };
+    const original = limits.compileTimeoutMs;
     const schema = {
       type: 'object',
       properties: Object.fromEntries(
@@ -401,12 +401,12 @@ describe('review regressions', () => {
         ]),
       ),
     };
-    limits.timeoutMs = 5;
+    limits.compileTimeoutMs = 5;
     try {
       const result = expectInvalid(schema, { p0: 'abc' }, 'VALIDATION_TIMEOUT');
       if (!result.valid) expect(result.message).toMatch(/compile/);
     } finally {
-      limits.timeoutMs = original;
+      limits.compileTimeoutMs = original;
     }
     expect(validateToolArguments(schema, { p0: 'abc' }).valid).toBe(true);
   });

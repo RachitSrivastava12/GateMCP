@@ -11,12 +11,13 @@ export const DEMO_SERVER = {
 
 export const DEMO_AGENT_NAME = 'demo-agent';
 
+/** Reads are allowed, changes need a human, bulk export is refused. */
 export const DEMO_POLICIES: readonly { toolName: string; action: PolicyAction }[] = [
   { toolName: 'list_customers', action: 'ALLOW' },
   { toolName: 'get_customer', action: 'ALLOW' },
   { toolName: 'update_customer', action: 'REQUIRE_APPROVAL' },
-  { toolName: 'export_customers', action: 'REQUIRE_APPROVAL' },
-  { toolName: 'delete_customer', action: 'DENY' },
+  { toolName: 'delete_customer', action: 'REQUIRE_APPROVAL' },
+  { toolName: 'export_customers', action: 'DENY' },
 ];
 
 export interface SeedResult {
@@ -24,6 +25,11 @@ export interface SeedResult {
   agentId: string;
   /** Plaintext key, only when the agent was created by this run. */
   newAgentApiKey: string | null;
+  /**
+   * Existing demo-agent policies whose action differs from DEMO_POLICIES.
+   * Left unchanged unless `updateDemoPolicies` was set (then listed as updated).
+   */
+  differingPolicies: { toolName: string; current: PolicyAction; demo: PolicyAction }[];
 }
 
 /**
@@ -32,8 +38,15 @@ export interface SeedResult {
  * key; the plaintext key is returned only when the agent is first created, and
  * only its hash is stored. No administrator is seeded: admins are created
  * through the bootstrap flow.
+ *
+ * Missing demo policies are created; existing ones are never changed unless
+ * `updateDemoPolicies` is set, and then only the demo agent's policies for the
+ * five demo tools on the demo server.
  */
-export async function seedDevelopmentData(db: Database): Promise<SeedResult> {
+export async function seedDevelopmentData(
+  db: Database,
+  options: { updateDemoPolicies?: boolean } = {},
+): Promise<SeedResult> {
   return db.$transaction(async (tx) => {
     const server = await tx.mcpServer.upsert({
       where: { namespace: DEMO_SERVER.namespace },
@@ -56,21 +69,33 @@ export async function seedDevelopmentData(db: Database): Promise<SeedResult> {
       newAgentApiKey = generated.key;
     }
 
+    const differingPolicies: SeedResult['differingPolicies'] = [];
     for (const policy of DEMO_POLICIES) {
-      await tx.toolPolicy.upsert({
-        where: {
-          agentId_serverId_toolName: {
-            agentId: agent.id,
-            serverId: server.id,
-            toolName: policy.toolName,
-          },
+      const where = {
+        agentId_serverId_toolName: {
+          agentId: agent.id,
+          serverId: server.id,
+          toolName: policy.toolName,
         },
-        create: { agentId: agent.id, serverId: server.id, ...policy },
-        update: { action: policy.action },
-      });
+      };
+      const existing = await tx.toolPolicy.findUnique({ where });
+      if (!existing) {
+        await tx.toolPolicy.create({
+          data: { agentId: agent.id, serverId: server.id, ...policy },
+        });
+      } else if (existing.action !== policy.action) {
+        differingPolicies.push({
+          toolName: policy.toolName,
+          current: existing.action,
+          demo: policy.action,
+        });
+        if (options.updateDemoPolicies) {
+          await tx.toolPolicy.update({ where, data: { action: policy.action } });
+        }
+      }
     }
 
-    return { serverId: server.id, agentId: agent.id, newAgentApiKey };
+    return { serverId: server.id, agentId: agent.id, newAgentApiKey, differingPolicies };
   });
 }
 

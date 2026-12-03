@@ -1,0 +1,83 @@
+# Local GateMCP stack: PostgreSQL, migrations, backend, demo MCP server and
+# dashboard. For trying GateMCP locally only (see README, "Docker Compose").
+#
+#   cp .env.example .env   # fill in the secrets
+#   docker compose up --build
+#
+# Dashboard http://localhost:8080, API http://localhost:4000.
+#
+# LOCAL ONLY: the backend runs with NODE_ENV=development so that it may reach
+# the demo MCP server on its loopback interface (the demo container shares
+# the backend's network namespace). Production deployments use
+# NODE_ENV=production, where that exemption is refused and the full SSRF
+# policy applies.
+
+name: gatemcp
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: gatemcp
+      POSTGRES_DB: gatemcp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U gatemcp -d gatemcp']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  migrate:
+    build: { context: ./backend, target: migrate }
+    environment:
+      DATABASE_URL: postgresql://gatemcp:${POSTGRES_PASSWORD}@postgres:5432/gatemcp
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: 'no'
+
+  backend:
+    build: { context: ./backend, target: runtime }
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: 4000
+      CORS_ORIGINS: http://localhost:8080
+      DATABASE_URL: postgresql://gatemcp:${POSTGRES_PASSWORD}@postgres:5432/gatemcp
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      ADMIN_BOOTSTRAP_TOKEN: ${ADMIN_BOOTSTRAP_TOKEN:-}
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?set CREDENTIAL_ENCRYPTION_KEY in .env}
+      MCP_DEV_LOOPBACK_ORIGINS: http://127.0.0.1:4100
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-anthropic/claude-haiku-5.5}
+      MAINTENANCE_TOKEN: ${MAINTENANCE_TOKEN:-}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-}
+    ports:
+      - '127.0.0.1:4000:4000'
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  demo-mcp:
+    build: ./examples/demo-mcp-server
+    # Shares the backend's network namespace: reachable from the backend only
+    # at http://127.0.0.1:4100 and not published on the host.
+    network_mode: 'service:backend'
+    environment:
+      DEMO_MCP_HOST: 127.0.0.1
+      DEMO_MCP_PORT: 4100
+    depends_on:
+      - backend
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: http://localhost:4000
+    ports:
+      - '127.0.0.1:8080:8080'
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:

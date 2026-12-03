@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  createBudgetedModelClient,
   createOpenRouterClient,
   ModelError,
   OPENROUTER_ENDPOINT,
@@ -165,5 +166,30 @@ describe('OpenRouter model client', () => {
         }),
     });
     expect((await failure(hanging.complete(REQUEST))).code).toBe('MODEL_TIMEOUT');
+  });
+});
+
+describe('budgeted model client', () => {
+  it('stops contacting the model once the rolling budget is used', async () => {
+    let clock = 0;
+    const inner = {
+      complete: vi
+        .fn()
+        .mockResolvedValue({ content: 'ok', toolCalls: [], finishReason: 'stop', model: null }),
+    };
+    const client = createBudgetedModelClient(inner, {
+      maxCalls: 2,
+      windowMs: 1000,
+      now: () => clock,
+    });
+    await client.complete(REQUEST);
+    await client.complete(REQUEST);
+    await expect(client.complete(REQUEST)).rejects.toMatchObject({
+      code: 'MODEL_BUDGET_EXHAUSTED',
+    });
+    expect(inner.complete).toHaveBeenCalledTimes(2);
+    clock = 1001;
+    await client.complete(REQUEST);
+    expect(inner.complete).toHaveBeenCalledTimes(3);
   });
 });

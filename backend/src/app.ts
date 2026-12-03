@@ -21,7 +21,12 @@ import { createMcpGatewayRouter } from './routes/mcpGateway.js';
 import { createMcpServersRouter } from './routes/mcpServers.js';
 import { createPlaygroundRouter } from './routes/playground.js';
 import { createPoliciesRouter } from './routes/policies.js';
-import { createOpenRouterClient, type ModelClient } from './playground/modelClient.js';
+import { createMaintenanceRouter } from './routes/maintenance.js';
+import {
+  createBudgetedModelClient,
+  createOpenRouterClient,
+  type ModelClient,
+} from './playground/modelClient.js';
 import {
   createPlaygroundService,
   type PlaygroundLimits,
@@ -131,6 +136,15 @@ export function createApp({
   app.use(createApprovalsRouter({ db, logger, requireAdmin, staleExecutionMs }));
   app.use(createAuditRouter({ db, logger, requireAdmin, staleExecutionMs }));
   app.use(createMcpGatewayRouter({ gateway, requireAgent, logger, limits }));
+  app.use(
+    createMaintenanceRouter({
+      db,
+      logger,
+      token: config.MAINTENANCE_TOKEN,
+      auditRetentionDays: config.AUDIT_RETENTION_DAYS,
+      staleExecutionMs,
+    }),
+  );
 
   const playground = createPlaygroundService({
     db,
@@ -139,7 +153,9 @@ export function createApp({
     model:
       modelClient ??
       (config.OPENROUTER_API_KEY
-        ? createOpenRouterClient({ apiKey: config.OPENROUTER_API_KEY })
+        ? createBudgetedModelClient(createOpenRouterClient({ apiKey: config.OPENROUTER_API_KEY }), {
+            maxCalls: config.PLAYGROUND_MAX_MODEL_CALLS_PER_DAY,
+          })
         : null),
     defaultModel: config.OPENROUTER_MODEL,
     extraModels: config.OPENROUTER_MODELS,

@@ -66,4 +66,27 @@ describe('seedDevelopmentData', () => {
     expect(await db.approvalRequest.count()).toBe(0);
     expect(await db.auditLog.count()).toBe(0);
   });
+
+  it('never changes an existing policy unless explicitly asked to', async () => {
+    const first = await seedDevelopmentData(db);
+    expect(first.differingPolicies).toEqual([]);
+    const where = {
+      agentId_serverId_toolName: {
+        agentId: first.agentId,
+        serverId: first.serverId,
+        toolName: 'export_customers',
+      },
+    };
+    await db.toolPolicy.update({ where, data: { action: 'ALLOW' } });
+
+    const second = await seedDevelopmentData(db);
+    expect(second.differingPolicies).toEqual([
+      { toolName: 'export_customers', current: 'ALLOW', demo: 'DENY' },
+    ]);
+    expect((await db.toolPolicy.findUniqueOrThrow({ where })).action).toBe('ALLOW');
+
+    await seedDevelopmentData(db, { updateDemoPolicies: true });
+    expect((await db.toolPolicy.findUniqueOrThrow({ where })).action).toBe('DENY');
+    expect(await db.toolPolicy.count()).toBe(DEMO_POLICIES.length);
+  });
 });

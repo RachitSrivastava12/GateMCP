@@ -46,7 +46,8 @@ export type ModelErrorCode =
   | 'MODEL_REQUEST_REJECTED'
   | 'MODEL_UNAVAILABLE'
   | 'MODEL_TIMEOUT'
-  | 'MODEL_INVALID_RESPONSE';
+  | 'MODEL_INVALID_RESPONSE'
+  | 'MODEL_BUDGET_EXHAUSTED';
 
 const MESSAGES: Record<ModelErrorCode, string> = {
   MODEL_AUTH_REJECTED: 'OpenRouter rejected the configured API key',
@@ -55,6 +56,7 @@ const MESSAGES: Record<ModelErrorCode, string> = {
   MODEL_UNAVAILABLE: 'OpenRouter or the model provider is unavailable',
   MODEL_TIMEOUT: 'The model did not answer in time',
   MODEL_INVALID_RESPONSE: 'OpenRouter returned a response the playground cannot use',
+  MODEL_BUDGET_EXHAUSTED: "The playground's daily AI usage limit has been reached; try again later",
 };
 
 /**
@@ -209,6 +211,31 @@ export function createOpenRouterClient(options: {
         finishReason: choice.finish_reason ?? null,
         model: parsed.data.model ?? null,
       };
+    },
+  };
+}
+
+/**
+ * Caps the requests one process sends to the model in any rolling window
+ * (default 24 hours), whoever triggers them. Over the cap, requests fail with
+ * MODEL_BUDGET_EXHAUSTED without contacting the provider.
+ */
+export function createBudgetedModelClient(
+  inner: ModelClient,
+  options: { maxCalls: number; windowMs?: number; now?: () => number },
+): ModelClient {
+  const windowMs = options.windowMs ?? 24 * 60 * 60_000;
+  const now = options.now ?? Date.now;
+  const sent: number[] = [];
+  return {
+    complete(request) {
+      const cutoff = now() - windowMs;
+      while (sent.length > 0 && (sent[0] ?? 0) <= cutoff) sent.shift();
+      if (sent.length >= options.maxCalls) {
+        return Promise.reject(new ModelError('MODEL_BUDGET_EXHAUSTED'));
+      }
+      sent.push(now());
+      return inner.complete(request);
     },
   };
 }

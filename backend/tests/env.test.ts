@@ -27,6 +27,35 @@ describe('loadConfig', () => {
       OPENROUTER_API_KEY: undefined,
       OPENROUTER_MODEL: 'anthropic/claude-haiku-5.5',
       OPENROUTER_MODELS: [],
+      PLAYGROUND_MAX_MODEL_CALLS_PER_DAY: 300,
+      MAINTENANCE_TOKEN: undefined,
+      AUDIT_RETENTION_DAYS: undefined,
+    });
+  });
+
+  describe('maintenance settings', () => {
+    const TOKEN = 'mT7pZ3kW9qR1xV5nB8cJ2hL6fD4gYsAeUoItQw+/';
+    it('accepts a bearer-safe token and a retention period', () => {
+      const config = loadConfig({
+        ...REQUIRED,
+        MAINTENANCE_TOKEN: TOKEN,
+        AUDIT_RETENTION_DAYS: '90',
+      });
+      expect(config.MAINTENANCE_TOKEN).toBe(TOKEN);
+      expect(config.AUDIT_RETENTION_DAYS).toBe(90);
+    });
+    it('rejects weak, unusable or reused tokens and invalid retention', () => {
+      for (const env of [
+        { MAINTENANCE_TOKEN: 'short' },
+        { MAINTENANCE_TOKEN: BOOTSTRAP },
+        {
+          MAINTENANCE_TOKEN: JWT_SECRET.replace('#', 'x'),
+          JWT_SECRET: JWT_SECRET.replace('#', 'x'),
+        },
+        { AUDIT_RETENTION_DAYS: '0' },
+      ]) {
+        expect(() => loadConfig({ ...REQUIRED, ...env })).toThrow(ConfigError);
+      }
     });
   });
 

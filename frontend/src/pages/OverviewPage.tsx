@@ -65,28 +65,30 @@ function Metric({
   const toneClass = {
     default: 'text-muted-foreground',
     success: 'text-success',
-    danger: 'text-[oklch(0.72_0.17_25)]',
+    danger: 'text-destructive',
     warning: 'text-warning',
   }[tone];
   const body = (
     <Card
       className={cn(
-        'relative h-full overflow-hidden p-4',
-        to && 'transition-colors hover:border-white/15',
+        'relative h-full overflow-hidden p-4 sm:p-5',
+        to && 'transition-colors hover:bg-white/[0.02] hover:border-white/20',
       )}
     >
       <div className="flex items-center justify-between">
-        <p className="text-[13px] text-muted-foreground">{label}</p>
-        <Icon className={cn('size-4', toneClass)} aria-hidden="true" />
+        <p className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground" title={label}>
+          {label}
+        </p>
+        <Icon className={cn('size-4 shrink-0', toneClass)} aria-hidden="true" />
       </div>
-      <p className="mt-2 text-2xl font-semibold tracking-tight tabular">{value}</p>
+      <p className="mt-3 font-mono text-[27px] font-medium tracking-[-0.04em] tabular">{value}</p>
       {sub && <p className="mt-1 truncate text-xs text-muted-foreground">{sub}</p>}
     </Card>
   );
   return to ? (
     <Link
       to={to}
-      className="block rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      className="block rounded-lg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
     >
       {body}
     </Link>
@@ -143,7 +145,7 @@ function TrafficChart({ stats }: { stats: DashboardStats }) {
               <defs>
                 {SERIES.map((s) => (
                   <linearGradient key={s.key} id={`fill-${s.key}`} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={s.color} stopOpacity={0.35} />
+                    <stop offset="0%" stopColor={s.color} stopOpacity={0.14} />
                     <stop offset="100%" stopColor={s.color} stopOpacity={0} />
                   </linearGradient>
                 ))}
@@ -183,7 +185,7 @@ function TrafficChart({ stats }: { stats: DashboardStats }) {
                   name={s.label}
                   stackId="1"
                   stroke={s.color}
-                  strokeWidth={1.5}
+                  strokeWidth={1.75}
                   fill={`url(#fill-${s.key})`}
                   isAnimationActive={false}
                 />
@@ -246,7 +248,7 @@ function OverviewSkeleton() {
           <Skeleton key={i} className="h-[104px] rounded-xl" />
         ))}
       </div>
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Skeleton className="h-80 rounded-xl lg:col-span-2" />
         <Skeleton className="h-80 rounded-xl" />
       </div>
@@ -263,7 +265,7 @@ export function OverviewPage() {
     <>
       <PageHeader
         title="Overview"
-        description="Live gateway activity, computed from the audit log."
+        description="The control layer for AI agents. Live activity from your gateway audit log."
         actions={
           <>
             {data && (
@@ -370,7 +372,7 @@ export function OverviewPage() {
             />
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <TrafficChart stats={data} />
             <Card>
               <CardHeader>

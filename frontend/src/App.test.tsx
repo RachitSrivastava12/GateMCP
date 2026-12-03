@@ -112,12 +112,23 @@ function authHeader(init: RequestInit | undefined): string | undefined {
 }
 
 beforeEach(() => {
-  window.history.pushState({}, '', '/');
+  window.history.pushState({}, '', '/login');
   localStorage.clear();
   sessionStorage.clear();
 });
 
 describe('authentication', () => {
+  it('shows a public landing page without a session', async () => {
+    window.history.pushState({}, '', '/');
+    render(<App />);
+    expect(
+      await screen.findByRole('heading', { name: /Every agent tool call/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Try interactive demo/i })).toHaveAttribute('href', '/demo');
+    expect(screen.getByRole('link', { name: /Open console/i })).toHaveAttribute('href', '/login');
+    expect(screen.queryByRole('heading', { name: 'Overview' })).toBeNull();
+  });
+
   it('shows the sign-in page and backend health when signed out', async () => {
     mockBackend();
     render(<App />);
@@ -176,6 +187,37 @@ describe('authentication', () => {
     expect(await screen.findByText('Your session has ended')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Sign in to GateMCP' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Overview' })).toBeNull();
+  });
+});
+
+describe('public simulation', () => {
+  it('runs allow, deny and approval decisions without a backend request', async () => {
+    window.history.pushState({}, '', '/demo');
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Unexpected request'));
+    render(<App />);
+
+    expect(
+      await screen.findByRole('heading', { name: 'See the gateway decide.' }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Run read request' }));
+    expect(screen.getByText('Allowed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Run denied request' }));
+    expect(screen.getByText('Denied')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run approval request' }));
+    expect(screen.getByRole('heading', { name: 'Approval required' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    expect(screen.getByText('The customer record was left unchanged.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run approval request' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve simulated request' }));
+    const customerRow = screen.getByText('Ben Okafor').closest('tr');
+    if (!customerRow) throw new Error('Synthetic customer row missing');
+    expect(within(customerRow).getByText('enterprise')).toBeInTheDocument();
+    expect(screen.getByText('Approved and executed')).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

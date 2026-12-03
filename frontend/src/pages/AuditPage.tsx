@@ -101,7 +101,7 @@ function DetailRow({ label, children }: { label: string; children: ReactNode }) 
 
 function EntryDetails({ entry }: { entry: AuditEntry }) {
   return (
-    <dl className="grid gap-x-8 px-5 py-3 md:grid-cols-2">
+    <dl className="grid grid-cols-1 gap-x-8 px-5 py-3 md:grid-cols-2">
       <DetailRow label="Event ID">
         <code className="font-mono text-xs">{entry.id}</code>
       </DetailRow>

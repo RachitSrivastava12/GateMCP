@@ -11,13 +11,13 @@ import {
   Plus,
   SendHorizontal,
   ShieldCheck,
-  Sparkles,
   Wrench,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { Link } from 'react-router';
 import { CodeBlock } from '@/components/CodeBlock';
 import { Field } from '@/components/Field';
+import { ModelIdentity } from '@/components/ModelIdentity';
 import { PageHeader } from '@/components/PageHeader';
 import { ApprovalStatusBadge, PolicyActionBadge } from '@/components/StatusBadge';
 import { EmptyState, ErrorState, InlineError } from '@/components/states';
@@ -94,7 +94,7 @@ function ApprovalControl({ call, onReview }: { call: PlaygroundToolCall; onRevie
   });
   if (call.status !== 'PENDING_APPROVAL') return null;
   return (
-    <div className="flex flex-wrap items-center gap-2 border-t border-warning/15 bg-warning/[0.04] px-3.5 py-2.5">
+    <div className="flex flex-wrap items-center gap-2 border-t border-warning/20 bg-warning/[0.035] px-4 py-3">
       <Hourglass className="size-3.5 text-warning" aria-hidden="true" />
       <span className="text-[13px]">Held for human approval. Not executed.</span>
       {approval.data && <ApprovalStatusBadge status={approval.data.status} />}
@@ -117,9 +117,10 @@ function ToolCallCard({
   return (
     <div
       className={cn(
-        'overflow-hidden rounded-lg border bg-white/[0.015]',
-        blocked && 'border-destructive/25',
-        call.status === 'PENDING_APPROVAL' && 'border-warning/30',
+        'overflow-hidden rounded-md border bg-card',
+        blocked && 'border-destructive/35',
+        call.status === 'PENDING_APPROVAL' && 'border-warning/40',
+        call.status === 'EXECUTED' && 'border-l-2 border-l-success',
       )}
       data-testid="tool-call"
       data-tool={call.name}
@@ -128,7 +129,7 @@ function ToolCallCard({
     >
       <button
         type="button"
-        className="flex w-full flex-wrap items-center gap-2 px-3.5 py-2.5 text-left hover:bg-white/[0.02]"
+        className="flex min-h-12 w-full flex-wrap items-center gap-2 px-4 py-3 text-left transition-colors hover:bg-white/[0.025] focus-visible:outline-2 focus-visible:outline-ring"
         aria-expanded={open}
         onClick={() => {
           setOpen((v) => !v);
@@ -138,9 +139,9 @@ function ToolCallCard({
           className={cn('size-3.5 text-muted-foreground transition-transform', open && 'rotate-90')}
           aria-hidden="true"
         />
-        <Wrench className="size-3.5 text-muted-foreground" aria-hidden="true" />
+        <Wrench className="size-3.5 text-foreground/75" aria-hidden="true" />
         <span className="min-w-0 truncate font-mono text-[13px]">{call.name}</span>
-        <span className="ml-auto flex flex-wrap items-center gap-1.5">
+        <span className="ml-auto flex flex-wrap items-center gap-2">
           {call.decision && <PolicyActionBadge action={call.decision} />}
           <Badge tone={STATUS_TONES[call.status]} dot>
             {STATUS_LABELS[call.status]}
@@ -151,7 +152,7 @@ function ToolCallCard({
         </span>
       </button>
       {open && (
-        <div className="space-y-3 border-t px-3.5 py-3">
+        <div className="space-y-3 border-t bg-black/[0.09] px-4 py-4">
           {(call.code ?? call.message) && (
             <p className="text-[13px] text-muted-foreground">
               {call.code && (
@@ -197,36 +198,34 @@ function Transcript({
   onReview: (approvalId: string) => void;
 }) {
   return (
-    <ol className="space-y-4" aria-label="Conversation">
+    <ol className="space-y-6" aria-label="Conversation">
       {items.map((item) => (
         <li key={item.id}>
           {item.kind === 'user' ? (
             <div className="flex justify-end">
-              <p className="max-w-[85%] rounded-2xl rounded-br-md bg-primary/15 px-3.5 py-2 text-sm whitespace-pre-wrap ring-1 ring-primary/20">
+              <p className="max-w-[88%] rounded-lg border bg-white/[0.065] px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap sm:max-w-[78%]">
                 {item.text}
               </p>
             </div>
           ) : item.kind === 'assistant' ? (
             <div className="flex gap-3">
-              <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border bg-white/[0.03]">
+              <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border bg-white/[0.035]">
                 <Bot className="size-4 text-muted-foreground" aria-hidden="true" />
               </div>
               <div className="min-w-0 flex-1">
                 <p
-                  className="text-sm leading-relaxed whitespace-pre-wrap"
+                  className="max-w-3xl text-sm leading-7 whitespace-pre-wrap"
                   data-testid="assistant-text"
                 >
                   {item.text}
                 </p>
                 {item.model && (
-                  <p className="mt-1 font-mono text-[11px] text-muted-foreground/70">
-                    {item.model}
-                  </p>
+                  <ModelIdentity model={item.model} className="mt-2 text-muted-foreground" />
                 )}
               </div>
             </div>
           ) : item.kind === 'tool' ? (
-            <div className="pl-10">
+            <div className="pl-0 sm:pl-11">
               <ToolCallCard call={item} onReview={onReview} />
             </div>
           ) : (
@@ -278,11 +277,14 @@ function Composer({
     setText('');
   };
   return (
-    <form onSubmit={submit} className="flex items-end gap-2">
+    <form
+      onSubmit={submit}
+      className="flex items-end gap-2 rounded-lg border bg-white/[0.025] p-2 focus-within:border-white/25"
+    >
       <Textarea
         aria-label="Message"
         rows={2}
-        className="min-h-11 resize-none"
+        className="min-h-11 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0"
         maxLength={MAX_MESSAGE_LENGTH}
         placeholder={disabled ? 'Waiting…' : 'Ask the agent to use the CRM tools…'}
         value={text}
@@ -387,16 +389,36 @@ function SessionView({
   );
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
-      <Card className="flex min-h-[560px] flex-col">
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
+      <Card className="flex min-h-[620px] min-w-0 flex-col overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3">
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
+              Live session
+            </p>
+            <ModelIdentity model={current.model} className="mt-1 text-foreground" />
+          </div>
+          <Badge
+            tone={
+              current.status === 'AWAITING_APPROVAL'
+                ? 'warning'
+                : current.status === 'RUNNING'
+                  ? 'info'
+                  : 'success'
+            }
+            dot
+          >
+            {humanize(current.status)}
+          </Badge>
+        </div>
         <div
           ref={scroller}
-          className="flex-1 overflow-y-auto px-5 py-5"
-          style={{ maxHeight: 'calc(100vh - 290px)' }}
+          className="min-h-[360px] flex-1 overflow-y-auto px-4 py-6 sm:px-6"
+          style={{ maxHeight: 'calc(100vh - 320px)' }}
         >
           {current.items.length === 0 ? (
             <EmptyState
-              icon={Sparkles}
+              icon={Bot}
               title={`Chatting as ${current.agent.name}`}
               description="Every tool call the model makes is authorized by GateMCP. Try one of these:"
               action={
@@ -428,7 +450,7 @@ function SessionView({
           )}
         </div>
 
-        <div className="space-y-3 border-t px-4 py-3">
+        <div className="space-y-3 border-t bg-card px-4 py-4">
           {current.status === 'AWAITING_APPROVAL' && (
             <div className="flex flex-col gap-2 rounded-lg border border-warning/25 bg-warning/[0.06] px-3.5 py-2.5 sm:flex-row sm:items-center">
               <Hourglass
@@ -473,7 +495,7 @@ function SessionView({
             <dl className="space-y-2.5 text-[13px]">
               <SideDetail label="Agent">{current.agent.name}</SideDetail>
               <SideDetail label="Model">
-                <span className="font-mono text-xs">{current.model}</span>
+                <ModelIdentity model={current.model} />
               </SideDetail>
               <SideDetail label="Status">
                 <Badge
@@ -514,7 +536,10 @@ function SessionView({
             ) : (
               <ul className="space-y-2">
                 {current.tools.map((tool) => (
-                  <li key={tool.name} className="flex items-center justify-between gap-2">
+                  <li
+                    key={tool.name}
+                    className="flex items-center justify-between gap-2 border-b border-border/60 py-1.5 last:border-0"
+                  >
                     <span className="min-w-0 truncate font-mono text-xs" title={tool.name}>
                       {tool.name}
                     </span>
@@ -577,10 +602,10 @@ function StartSession({
   });
 
   return (
-    <Card className="mx-auto max-w-xl">
+    <Card className="mx-auto max-w-xl overflow-hidden">
       <CardHeader>
         <div>
-          <CardTitle>Start a session</CardTitle>
+          <CardTitle>New agent session</CardTitle>
           <p className="mt-1 text-[13px] text-muted-foreground">
             The model acts as the agent whose API key you enter, through the same authorization,
             approval and audit pipeline as any MCP client.
@@ -595,6 +620,12 @@ function StartSession({
             start.mutate();
           }}
         >
+          <div className="flex items-center justify-between gap-3 rounded-md border bg-white/[0.025] px-3 py-2 text-xs text-muted-foreground">
+            <span>Model provider</span>
+            <span className="inline-flex items-center gap-2">
+              <img src="/brands/openrouter.svg" alt="" className="size-4" /> OpenRouter
+            </span>
+          </div>
           <Field
             id="agent-key"
             label="Agent API key"
@@ -677,7 +708,7 @@ export function PlaygroundPage() {
     <>
       <PageHeader
         title="Playground"
-        description="Chat with an OpenRouter model acting as one of your agents. Watch GateMCP allow, block or hold each tool call it makes."
+        description="An AI agent, your tools, and every policy decision in one live view."
       />
       {config.isPending ? (
         <Card className="mx-auto max-w-xl space-y-3 p-5">

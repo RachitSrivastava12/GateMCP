@@ -9,12 +9,11 @@ const badgeVariants = cva(
       tone: {
         neutral: 'border-white/10 bg-white/[0.04] text-muted-foreground',
         success: 'border-success/25 bg-success/10 text-success',
-        danger: 'border-destructive/30 bg-destructive/10 text-[oklch(0.72_0.17_25)]',
+        danger: 'border-destructive/30 bg-destructive/10 text-destructive',
         warning: 'border-warning/25 bg-warning/10 text-warning',
         info: 'border-info/25 bg-info/10 text-info',
-        primary: 'border-primary/30 bg-primary/10 text-[oklch(0.78_0.12_277)]',
-        violet:
-          'border-[oklch(0.7_0.14_320/30%)] bg-[oklch(0.7_0.14_320/10%)] text-[oklch(0.78_0.12_320)]',
+        primary: 'border-white/20 bg-white/[0.06] text-foreground',
+        violet: 'border-info/25 bg-info/10 text-info',
       },
     },
     defaultVariants: { tone: 'neutral' },

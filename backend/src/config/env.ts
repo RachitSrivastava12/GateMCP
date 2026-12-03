@@ -202,6 +202,32 @@ export const envSchema = z.object({
   OPENROUTER_MODEL: modelId.default(DEFAULT_OPENROUTER_MODEL),
   /** Further models an administrator may pick in the playground. */
   OPENROUTER_MODELS: modelList.default([]),
+  /**
+   * Process-wide cap on OpenRouter requests in any rolling 24 hours, so the
+   * key cannot be drained however the playground is used.
+   */
+  PLAYGROUND_MAX_MODEL_CALLS_PER_DAY: z.coerce.number().int().min(1).max(100_000).default(300),
+  /**
+   * Bearer token for POST /api/maintenance/run (e.g. called by cron-job.org).
+   * The endpoint is disabled when unset.
+   */
+  MAINTENANCE_TOKEN: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    strongSecret
+      .regex(
+        /^[A-Za-z0-9\-._~+/]+=*$/,
+        'Must be usable as a bearer token (generate one with: openssl rand -base64 48)',
+      )
+      .optional(),
+  ),
+  /**
+   * Audit log entries older than this many days are deleted by scheduled
+   * maintenance. Unset keeps them forever.
+   */
+  AUDIT_RETENTION_DAYS: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.coerce.number().int().min(1).max(3650).optional(),
+  ),
 });
 
 const configSchema = envSchema.superRefine((config, ctx) => {
@@ -210,6 +236,17 @@ const configSchema = envSchema.superRefine((config, ctx) => {
       code: 'custom',
       path: ['ADMIN_BOOTSTRAP_TOKEN'],
       message: 'Must differ from JWT_SECRET',
+    });
+  }
+  if (
+    config.MAINTENANCE_TOKEN &&
+    (config.MAINTENANCE_TOKEN === config.JWT_SECRET ||
+      config.MAINTENANCE_TOKEN === config.ADMIN_BOOTSTRAP_TOKEN)
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['MAINTENANCE_TOKEN'],
+      message: 'Must differ from JWT_SECRET and ADMIN_BOOTSTRAP_TOKEN',
     });
   }
   if (config.NODE_ENV === 'production' && config.MCP_DEV_LOOPBACK_ORIGINS.length > 0) {

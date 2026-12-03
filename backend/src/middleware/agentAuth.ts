@@ -7,6 +7,23 @@ import { getBearerToken } from '../security/bearer.js';
 
 const LAST_USED_RESOLUTION_MS = 60_000;
 
+/** Best-effort usage timestamp, written at most once per minute per agent. */
+export async function recordAgentUsage(
+  db: Database,
+  logger: Logger,
+  agentId: string,
+): Promise<void> {
+  const threshold = new Date(Date.now() - LAST_USED_RESOLUTION_MS);
+  try {
+    await db.agent.updateMany({
+      where: { id: agentId, OR: [{ lastUsedAt: null }, { lastUsedAt: { lt: threshold } }] },
+      data: { lastUsedAt: new Date() },
+    });
+  } catch (error) {
+    logger.warn('Failed to record agent usage', { agentId, ...serializeError(error) });
+  }
+}
+
 /**
  * Accepts only agent API keys. The presented key is hashed and looked up by
  * its digest, so a rotated or deleted key stops working on the next request.
@@ -34,19 +51,7 @@ export function createRequireAgent(deps: { db: Database; logger: Logger }): Requ
       return;
     }
 
-    // Best-effort usage timestamp, written at most once per minute per agent.
-    const threshold = new Date(Date.now() - LAST_USED_RESOLUTION_MS);
-    try {
-      await deps.db.agent.updateMany({
-        where: { id: agent.id, OR: [{ lastUsedAt: null }, { lastUsedAt: { lt: threshold } }] },
-        data: { lastUsedAt: new Date() },
-      });
-    } catch (error) {
-      deps.logger.warn('Failed to record agent usage', {
-        agentId: agent.id,
-        ...serializeError(error),
-      });
-    }
+    await recordAgentUsage(deps.db, deps.logger, agent.id);
 
     res.removeHeader('WWW-Authenticate');
     res.locals.agent = { id: agent.id, name: agent.name };

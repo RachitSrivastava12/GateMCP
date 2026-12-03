@@ -96,10 +96,10 @@ function Navigation({ onNavigate }: { onNavigate?: () => void }) {
                   onClick={onNavigate}
                   className={({ isActive }) =>
                     cn(
-                      'flex h-8 items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium transition-colors',
+                      'flex h-9 items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                       isActive
-                        ? 'bg-white/[0.07] text-foreground shadow-[inset_0_0_0_1px_oklch(1_0_0/6%)]'
-                        : 'text-muted-foreground hover:bg-white/[0.04] hover:text-foreground',
+                        ? 'bg-white/[0.075] text-foreground'
+                        : 'text-muted-foreground hover:bg-white/[0.045] hover:text-foreground',
                     )
                   }
                 >
@@ -127,7 +127,7 @@ function AccountMenu() {
           type="button"
           className="flex w-full items-center gap-2.5 rounded-md p-2 text-left transition-colors outline-none hover:bg-white/[0.04] focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-white/20 to-white/5 text-xs font-semibold">
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-md border bg-white/[0.05] text-xs font-semibold">
             {initial}
           </span>
           <span className="min-w-0 flex-1">
@@ -187,8 +187,12 @@ function BackendStatus() {
 function SidebarContents({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <>
-      <div className="flex h-14 items-center gap-2 border-b px-4">
-        <Logo />
+      <div className="flex h-16 items-center gap-2 border-b px-4">
+        <Logo compact />
+        <div className="min-w-0">
+          <p className="text-[13px] font-semibold leading-tight tracking-tight">GateMCP</p>
+          <p className="text-[10px] leading-tight text-muted-foreground">Agent control layer</p>
+        </div>
         <BackendStatus />
       </div>
       <Navigation {...(onNavigate && { onNavigate })} />
@@ -242,7 +246,7 @@ export function AppShell() {
         </header>
         <main
           key={location.pathname}
-          className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 animate-in fade-in-0 duration-300 sm:px-6 lg:px-10 lg:py-9"
+          className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-10 lg:py-8"
         >
           <Suspense
             fallback={

@@ -1,0 +1,55 @@
+# Render Blueprint for GateMCP: the backend API and the demo MCP server, both
+# on the free plan. PostgreSQL is provided by Neon and the dashboard by Vercel
+# (see README, "Deployment"). Secrets are marked sync: false: Render asks for
+# them when the Blueprint is applied; they are never stored in this file.
+
+services:
+  - type: web
+    name: gatemcp-backend
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: '1'
+      - key: LOG_LEVEL
+        value: info
+      - key: CORS_ORIGINS
+        sync: false # https://<your-project>.vercel.app
+      - key: DATABASE_URL
+        sync: false # Neon connection string with sslmode=require
+      - key: JWT_SECRET
+        sync: false
+      - key: CREDENTIAL_ENCRYPTION_KEY
+        sync: false
+      - key: ADMIN_BOOTSTRAP_TOKEN
+        sync: false # remove after creating the first administrator
+      - key: OPENROUTER_API_KEY
+        sync: false # optional; leave empty to disable the playground
+      - key: OPENROUTER_MODEL
+        value: anthropic/claude-haiku-5.5
+      - key: PLAYGROUND_MAX_MODEL_CALLS_PER_DAY
+        value: '300'
+      - key: MAINTENANCE_TOKEN
+        sync: false
+      - key: AUDIT_RETENTION_DAYS
+        value: '90'
+
+  - type: web
+    name: gatemcp-demo-mcp
+    runtime: docker
+    plan: free
+    rootDir: examples/demo-mcp-server
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: DEMO_MCP_TOKEN
+        generateValue: true

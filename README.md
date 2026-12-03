@@ -1,18 +1,104 @@
 # GateMCP
 
+**Open-source, self-hosted MCP security gateway (MIT).** GateMCP is operated as
+one instance under your control; it is not a multi-tenant service and has no
+public account registration. The public [interactive simulation](#public-interactive-simulation)
+runs entirely in a visitor's browser.
+
 GateMCP is a lightweight security, policy enforcement and human approval
 gateway for AI agents that use [Model Context Protocol](https://modelcontextprotocol.io)
 tools. It sits between agents and upstream MCP servers, decides whether each
 tool call is allowed, denied or needs a human's approval, and records what happened.
 
-> **Status: early development.** Implemented so far: the application foundation,
-> the PostgreSQL schema and persistence layer, administrator authentication with
-> agent API key management, upstream MCP connectivity (encrypted credentials,
-> SSRF-protected connection tests and tool discovery), deterministic tool
-> authorization, the authenticated MCP gateway (`POST /mcp`), human approvals with
-> audit logging and statistics, the administrator dashboard, the OpenRouter AI
-> playground and the bundled demo MCP server. Final hardening and release
-> documentation are still to come.
+AI agents increasingly act through MCP tools that read and change real systems.
+GateMCP gives operators one place to decide what each agent may do: every tool
+call passes through a deterministic policy engine, risky calls wait for a human,
+and every decision and outcome lands in an append-only audit log.
+
+## Architecture
+
+```
+  MCP clients / AI agents        Admin dashboard (self-hosted)   Scheduler (optional)
+            │ POST /mcp                    │ /api/*                         │ POST /api/maintenance/run
+            │ agent API key                │ admin JWT                      │ maintenance token
+            ▼                              ▼                                ▼
+  ┌──────────────────────────────── GateMCP backend (self-hosted) ─────────────────────────────┐
+  │  authenticate ─▶ policy engine ──┬─ DENY ───────────────▶ refused, nothing sent upstream │
+  │                  (agent×server   ├─ REQUIRE_APPROVAL ───▶ approval request bound to the  │
+  │                   ×tool)         │                         exact arguments (SHA-256)     │
+  │                                  └─ ALLOW ─▶ validate arguments ─▶ SSRF-safe upstream ───┼──▶ upstream MCP
+  │                                              (live schema, Ajv)     client (encrypted     │    servers
+  │  AI playground ─▶ optional OpenRouter ─▶ same pipeline              credentials, limits) │
+  │  approvals · policies · audit log · statistics · maintenance                             │
+  └─────────────────────────────────────────────┬────────────────────────────────────────────┘
+                                                ▼
+                              PostgreSQL (self-hosted or managed): policies, approvals,
+                              append-only audit log, SQL-enforced invariants
+```
+
+## Features
+
+- **MCP gateway** (`POST /mcp`, Streamable HTTP): one endpoint aggregates many
+  upstream MCP servers under namespaced tool names; agents authenticate with
+  per-agent API keys (only SHA-256 hashes are stored).
+- **Deterministic policies:** `ALLOW`, `DENY` or `REQUIRE_APPROVAL` per agent,
+  server and tool, with wildcards and a deny-by-default fallback. Denied tools are
+  hidden from `tools/list`.
+- **Human approvals:** held calls are bound to their exact arguments (SHA-256),
+  expire, and execute at most once when the agent claims them after approval.
+  Approval never triggers execution by itself.
+- **Argument validation** against each tool's live input schema, under CPU
+  deadlines, with nothing coerced or removed.
+- **Upstream safety:** SSRF protection (private/reserved addresses refused, DNS
+  pinned, no redirects), AES-256-GCM encrypted upstream credentials, size, depth
+  and time limits on everything an upstream server returns.
+- **Audit log and statistics:** every decision, approval and administrator action;
+  raw arguments, results and credentials are never stored.
+- **Administrator dashboard:** servers, agents, policies (with a dry-run
+  evaluator), approvals, audit log, statistics.
+- **AI playground:** an OpenRouter model acting as an agent through the same
+  gateway pipeline, with pause-for-approval and resume.
+- **Public interactive simulation:** browser-only `ALLOW`, `DENY` and
+  `REQUIRE_APPROVAL` flow with synthetic customers; no backend calls or account.
+- **Scheduled maintenance** endpoint for expiry, crash reconciliation and audit
+  retention.
+
+## Tech stack
+
+| Area     | Technology                                                                           |
+| -------- | ------------------------------------------------------------------------------------ |
+| Backend  | Node.js 24, TypeScript, Express 5, Zod, Ajv, jose, Helmet, express-rate-limit        |
+| MCP      | Official `@modelcontextprotocol/sdk` (Streamable HTTP client and server)             |
+| Database | PostgreSQL 13+ via Prisma 7 with the `pg` driver adapter; invariants in SQL triggers |
+| Frontend | React 19, Vite, TypeScript, Tailwind CSS, Radix UI, TanStack Query                   |
+| AI       | Optional OpenRouter chat completions (tool-calling models)                          |
+| Testing  | Vitest, Supertest, real PostgreSQL integration tests, Playwright browser walkthrough |
+| Hosting  | Docker Compose or your own infrastructure; optional Neon/Render/Vercel reference    |
+
+## Quick start (Docker Compose)
+
+Runs PostgreSQL, migrations, the backend, the demo MCP server and the dashboard
+locally. Requires Docker.
+
+```bash
+cp .env.example .env
+# fill in POSTGRES_PASSWORD, JWT_SECRET, ADMIN_BOOTSTRAP_TOKEN and
+# CREDENTIAL_ENCRYPTION_KEY (commands are in the file); optionally OPENROUTER_API_KEY
+docker compose up --build
+```
+
+Open the landing page at http://localhost:8080. The **Try interactive demo** link
+opens a browser-only simulation without an account. To administer your instance,
+select **Open console**, choose **first-time setup**, enter the bootstrap token,
+and create the administrator. Then register the demo server
+(`http://127.0.0.1:4100/mcp`, namespace `demo_crm`, no authentication), create an
+agent and add policies (see [End-to-end demo](#end-to-end-demo)).
+
+Compose is for local use only: its backend runs with `NODE_ENV=development` so
+that it may reach the demo server over loopback. Production uses
+`NODE_ENV=production`, which refuses that exemption.
+
+For development without Docker, follow [Getting started](#getting-started).
 
 ## Repository layout
 
@@ -84,7 +170,9 @@ be reached. Driver errors and connection details are never included.
 
 `npm run db:seed` refuses to run when `NODE_ENV=production`. It creates a demo
 MCP server record (no credentials), a `demo-agent` agent, and tool policies for
-the demo tools. It prints the demo agent's API key **once**, when the agent is
+the demo tools. Missing policies are created; **existing policies are never
+changed**. If one differs from the demo configuration, the seed lists it and
+leaves it alone (see [Updating an existing demo configuration](#updating-an-existing-demo-configuration)). It prints the demo agent's API key **once**, when the agent is
 first created; only the key's SHA-256 hash is stored. Re-running the seed never
 rotates or re-displays the key. No administrator is seeded. The demo MCP server
 itself lives in `examples/demo-mcp-server` (see [End-to-end demo](#end-to-end-demo)).
@@ -117,6 +205,18 @@ npm install
 cp .env.example .env.local   # optional
 npm run dev                  # http://localhost:5173
 ```
+
+The public landing page is at `/`, and the browser-only simulation is at `/demo`.
+Select **Open console** or visit `/login` to administer your instance;
+authenticated users see Overview at `/`.
+
+### Public interactive simulation
+
+`/demo` uses a small copy of the bundled synthetic CRM records to demonstrate
+`ALLOW`, `DENY` and `REQUIRE_APPROVAL`. Approve or reject a simulated request to
+see the resulting simulated audit entries. All state is held in the visitor's
+browser tab and resets on reload. This route does not contact the backend,
+OpenRouter or PostgreSQL, and does not require an administrator account.
 
 The dashboard (React, TypeScript, Tailwind CSS, shadcn/ui-style components built on
 Radix, Lucide icons) has these pages:
@@ -152,27 +252,30 @@ Security notes:
 Validated at startup with Zod. The process exits with a list of invalid
 variable names (values are never printed) if configuration is wrong.
 
-| Variable                       | Default                      | Description                                                                           |
-| ------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------- |
-| `NODE_ENV`                     | `development`                | `development`, `test` or `production`                                                 |
-| `HOST`                         | `127.0.0.1`                  | Listen interface. Use `0.0.0.0` only behind a firewall/proxy.                         |
-| `PORT`                         | `4000`                       | Listen port (1–65535)                                                                 |
-| `CORS_ORIGINS`                 | `http://localhost:5173`      | Comma-separated bare browser origins. Wildcards are rejected.                         |
-| `LOG_LEVEL`                    | `info`                       | `silent`, `error`, `warn`, `info` or `debug`                                          |
-| `DATABASE_URL`                 | _(required)_                 | `postgresql://` connection URL for the application database                           |
-| `JWT_SECRET`                   | _(required)_                 | HS256 key for admin sessions; ≥ 32 chars, no placeholders                             |
-| `JWT_TTL_SECONDS`              | `3600`                       | Admin session lifetime (300–86400 seconds)                                            |
-| `ADMIN_BOOTSTRAP_TOKEN`        | _(unset)_                    | Authorizes the one-time first-admin bootstrap; unset disables it                      |
-| `TRUST_PROXY`                  | `0`                          | Trusted reverse-proxy hops; sets the client IP for rate limits                        |
-| `CREDENTIAL_ENCRYPTION_KEY`    | _(required)_                 | 32 random bytes, base64 (`openssl rand -base64 32`); encrypts upstream credentials    |
-| `CREDENTIAL_ENCRYPTION_KEY_ID` | `v1`                         | Label stored with each ciphertext; change it with the key                             |
-| `MCP_DEV_LOOPBACK_ORIGINS`     | _(empty)_                    | **Development only.** Loopback origins exempt from SSRF checks; refused in production |
-| `OPENROUTER_API_KEY`           | _(unset)_                    | Enables the AI playground. Used only by the backend; never sent to the browser        |
-| `OPENROUTER_MODEL`             | `anthropic/claude-haiku-5.5` | Default playground model; it must support tool calling                                |
-| `OPENROUTER_MODELS`            | _(empty)_                    | Comma-separated further OpenRouter model ids administrators may pick                  |
+| Variable                             | Default                      | Description                                                                           |
+| ------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------- |
+| `NODE_ENV`                           | `development`                | `development`, `test` or `production`                                                 |
+| `HOST`                               | `127.0.0.1`                  | Listen interface. Use `0.0.0.0` only behind a firewall/proxy.                         |
+| `PORT`                               | `4000`                       | Listen port (1–65535)                                                                 |
+| `CORS_ORIGINS`                       | `http://localhost:5173`      | Comma-separated bare browser origins. Wildcards are rejected.                         |
+| `LOG_LEVEL`                          | `info`                       | `silent`, `error`, `warn`, `info` or `debug`                                          |
+| `DATABASE_URL`                       | _(required)_                 | `postgresql://` connection URL for the application database                           |
+| `JWT_SECRET`                         | _(required)_                 | HS256 key for admin sessions; ≥ 32 chars, no placeholders                             |
+| `JWT_TTL_SECONDS`                    | `3600`                       | Admin session lifetime (300–86400 seconds)                                            |
+| `ADMIN_BOOTSTRAP_TOKEN`              | _(unset)_                    | Authorizes the one-time first-admin bootstrap; unset disables it                      |
+| `TRUST_PROXY`                        | `0`                          | Trusted reverse-proxy hops; sets the client IP for rate limits                        |
+| `CREDENTIAL_ENCRYPTION_KEY`          | _(required)_                 | 32 random bytes, base64 (`openssl rand -base64 32`); encrypts upstream credentials    |
+| `CREDENTIAL_ENCRYPTION_KEY_ID`       | `v1`                         | Label stored with each ciphertext; change it with the key                             |
+| `MCP_DEV_LOOPBACK_ORIGINS`           | _(empty)_                    | **Development only.** Loopback origins exempt from SSRF checks; refused in production |
+| `OPENROUTER_API_KEY`                 | _(unset)_                    | Enables the AI playground. Used only by the backend; never sent to the browser        |
+| `OPENROUTER_MODEL`                   | `anthropic/claude-haiku-5.5` | Default playground model; it must support tool calling                                |
+| `OPENROUTER_MODELS`                  | _(empty)_                    | Comma-separated further OpenRouter model ids administrators may pick                  |
+| `PLAYGROUND_MAX_MODEL_CALLS_PER_DAY` | `300`                        | Process-wide cap on OpenRouter requests in any rolling 24 hours                       |
+| `MAINTENANCE_TOKEN`                  | _(unset)_                    | Bearer token for `POST /api/maintenance/run`; unset disables the endpoint             |
+| `AUDIT_RETENTION_DAYS`               | _(unset)_                    | Maintenance deletes audit entries older than this (1–3650); unset keeps them forever  |
 
-Generate secrets with `openssl rand -base64 48`. `JWT_SECRET` and
-`ADMIN_BOOTSTRAP_TOKEN` must differ. Changing `JWT_SECRET` invalidates every
+Generate secrets with `openssl rand -base64 48`. `JWT_SECRET`,
+`ADMIN_BOOTSTRAP_TOKEN` and `MAINTENANCE_TOKEN` must all differ. Changing `JWT_SECRET` invalidates every
 administrator session.
 
 `TEST_DATABASE_URL` is read only by the database test suite (see above).
@@ -218,7 +321,7 @@ The backend additionally has:
 
 The frontend has `npm run preview`, which serves the built bundle.
 
-## API (implemented so far)
+## API
 
 All bodies are JSON. Errors have the shape
 `{"error":{"code","message","details?","requestId"}}`. Responses that carry
@@ -269,6 +372,7 @@ credentials are sent with `Cache-Control: no-store`.
 | `GET /api/playground/sessions/:id`                             | admin + agent   | Read a session: transcript, tool calls and status             |
 | `POST /api/playground/sessions/:id/messages`                   | admin + agent   | Send a message (`content`); the turn runs in the background   |
 | `POST /api/playground/sessions/:id/resume`                     | admin + agent   | Resume after every paused call was approved or rejected       |
+| `POST /api/maintenance/run`                                    | maint. token    | Scheduled maintenance (see [below](#scheduled-maintenance))   |
 
 Send credentials as `Authorization: Bearer <token>`:
 
@@ -315,7 +419,10 @@ when the stored credential cannot be decrypted. `/test` always answers 200, with
 
 The gateway is a Streamable HTTP MCP endpoint at `POST /mcp`, authenticated with
 an agent API key. Any MCP client that supports Streamable HTTP and custom headers
-can use it, for example:
+can use it. Create an agent in the administrator dashboard first; the agent key
+is shown only once. Do not use the administrator bootstrap token or JWT as an
+MCP client key. Keep the agent key in a client secret store or private local
+configuration, never in a tracked file. For example:
 
 ```json
 {
@@ -327,6 +434,35 @@ can use it, for example:
     }
   }
 }
+```
+
+Claude Code:
+
+```bash
+claude mcp add --transport http gatemcp https://<your-backend>/mcp \
+  --header "Authorization: Bearer $GATEMCP_AGENT_KEY"
+```
+
+TypeScript with the official SDK:
+
+```ts
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+const client = new Client({ name: 'my-agent', version: '1.0.0' });
+await client.connect(
+  new StreamableHTTPClientTransport(new URL('https://<your-backend>/mcp'), {
+    requestInit: { headers: { Authorization: `Bearer ${process.env.GATEMCP_AGENT_KEY}` } },
+  }),
+);
+const { tools } = await client.listTools(); // only ALLOW and REQUIRE_APPROVAL tools
+const result = await client.callTool({
+  name: 'demo_crm__get_customer',
+  arguments: { id: 'cus_004' },
+});
+// A held call returns isError: true with _meta["gatemcp/notice"].status === "PENDING_APPROVAL"
+// and an approvalRequestId; after approval, run it once with
+// POST /api/agent/approvals/<id>/execute using the same agent key.
 ```
 
 - **Tool names** are `<server namespace>__<upstream tool name>`, for example
@@ -482,7 +618,9 @@ INVALID_AGENT_KEY` (not 401, which would end the dashboard session).
   trust with it.
 
 Limits: 6 model steps and 8 tool calls per step per turn, 120 messages per
-session, 30 turns per minute per administrator, 4,000 characters per message,
+session, 30 turns per minute per administrator,
+`PLAYGROUND_MAX_MODEL_CALLS_PER_DAY` OpenRouter requests (default 300) per
+backend process in any rolling 24 hours (`MODEL_BUDGET_EXHAUSTED` afterwards), 4,000 characters per message,
 1,024 output tokens per model reply, and 60 seconds per model request. Sessions
 live in the backend's memory: up to 50, discarded after 2 idle hours or when the
 backend restarts (an approval request outlives its session and can still be
@@ -507,20 +645,53 @@ cd frontend && npm run dev
 ```
 
 The seed registers the server as `demo_crm` with these policies for `demo-agent`:
+reads are allowed, changes need a human, and bulk export is refused.
 
 | Tool               | Policy           |
 | ------------------ | ---------------- |
 | `list_customers`   | Allow            |
 | `get_customer`     | Allow            |
 | `update_customer`  | Require approval |
-| `export_customers` | Require approval |
-| `delete_customer`  | Deny             |
+| `delete_customer`  | Require approval |
+| `export_customers` | Deny             |
 
-Open **Playground**, paste the demo agent key and try _"Delete customer cus_006"_
-(blocked) or _"Export all customers as CSV"_ (held; review, approve, resume).
+**Walkthrough.** Open **Playground**, paste the demo agent key and enable
+_offer unauthorized tools_ (so the model can attempt the denied tool). Then:
 
-The same walkthrough runs as a script that drives the real dashboard with
-Playwright, checks each decision and saves screenshots to
+1. _"List our enterprise customers."_ → **Allowed**: the tool runs and the model
+   answers from real results.
+2. _"Export all customers as CSV."_ → **Denied** (`DENIED_BY_POLICY`); nothing is
+   sent to the demo server.
+3. _"Upgrade cus_006 to the enterprise plan."_ → **Held for approval**. Click
+   _Review request_, check the exact arguments and hash, approve, then
+   **Resume agent**: the call executes once. Deleting a customer behaves the
+   same way.
+4. Open **Approvals** and **Audit logs** to see the decision trail, and
+   **Overview** for the statistics.
+
+### Updating an existing demo configuration
+
+Databases seeded before this release have `export_customers` as
+_Require approval_ and `delete_customer` as _Deny_. Re-running the seed does
+**not** change them; it prints each difference instead. To adopt the new demo
+configuration, either:
+
+- change the two policies on the dashboard's **Policies** page (filter by
+  `demo-agent`), or
+- explicitly ask the seed to update them:
+
+  ```bash
+  cd backend
+  SEED_UPDATE_DEMO_POLICIES=true npm run db:seed
+  ```
+
+  This changes only the `demo-agent` policies for the five demo tools on the
+  `demo_crm` server, and prints each change. No other agent's or server's
+  policies are touched, and it still refuses to run with `NODE_ENV=production`.
+
+The same walkthrough (list → allowed, export → denied, update → approved and
+resumed) runs as a script that drives the real dashboard with Playwright, checks
+each decision and saves screenshots to
 `examples/browser-demo/screenshots/`:
 
 ```bash
@@ -623,7 +794,7 @@ Prisma cannot express them:
 The database session time zone is pinned to UTC. The Prisma `pg` adapter sends
 timestamps without an offset, which a non-UTC server would otherwise misread.
 
-## Security baseline (current)
+## Security baseline
 
 - Strict TypeScript in both packages.
 - Environment validation with Zod; misconfiguration fails fast without echoing values.
@@ -750,18 +921,22 @@ must be an object schema (`type: "object"`).
 
 **Bounded work.**
 
-- Compiling and validating each run under a 100 ms deadline (Node `vm` timeout).
-  This stops catastrophic regular expressions (ReDoS), exponential recursion
-  through local references and slow compilation (`VALIDATION_TIMEOUT`).
+- Compiling runs under a 1 s deadline and validating under a 250 ms deadline
+  (Node `vm` timeouts, which measure wall-clock time). This stops catastrophic
+  regular expressions (ReDoS), exponential recursion through local references
+  and pathological compilation (`VALIDATION_TIMEOUT`). Compilation runs no
+  regular expressions and is already bounded by the size and node limits, so its
+  budget leaves room for a slow or shared CPU. Each Ajv dialect is warmed up at
+  startup, outside any deadline, so the first real call does not pay one-time
+  costs.
 - Recursion that would never end exhausts the stack and fails closed
   (`UNSUPPORTED_SCHEMA`). So do schemas too large for Ajv's code generator.
 - **The `vm` module is a watchdog, not a security sandbox.** Ajv and its
   generated code run in the main process. Safety comes from the structural
   checks above, and from Ajv running without a schema loader, `$data` or
   asynchronous validation.
-- **Large schemas may hit the deadline.** Compiling roughly 1,000 properties
-  (about 60 KB) takes longer than 100 ms on a development machine. Such tools
-  currently fail closed with `VALIDATION_TIMEOUT`.
+- **Very large schemas may hit the deadline** on a slow CPU and then fail closed
+  with `VALIDATION_TIMEOUT`.
 - Arguments are limited to 64 KiB and 64 levels of nesting
   (`ARGUMENTS_TOO_LARGE`).
 
@@ -795,8 +970,8 @@ address used as a map key).
 3. **Authorize** with the policy engine. A denied call stops here; nothing is sent
    upstream.
 4. **Fetch the tool's current input schema** from the upstream server (live, no
-   cache) and **validate** the arguments. The 100 ms compile and validation budgets
-   are unchanged and there is no compiled-validator cache.
+   cache) and **validate** the arguments. The compile and validation deadlines
+   apply and there is no compiled-validator cache.
 5. **`REQUIRE_APPROVAL`:** recheck (below), then store a `PENDING` approval request
    with the validated arguments and their hash. The stored arguments are read back
    and re-hashed in the same transaction; any difference rolls the insert back.
@@ -1006,6 +1181,199 @@ CREDENTIAL_REENTRY_REQUIRED`) unless new `auth` is supplied in the same request.
   - Database errors are logged by name and code only, because their messages can
     quote query arguments.
 
+## Scheduled maintenance
+
+GateMCP already expires overdue approvals and reconciles interrupted executions
+lazily, whenever approvals, the audit log or statistics are read. For a deployment
+that may sit idle, and for audit retention, call the maintenance endpoint on a
+schedule:
+
+```bash
+curl -fsS -X POST https://<your-backend>/api/maintenance/run \
+  -H "Authorization: Bearer $MAINTENANCE_TOKEN"
+# {"expiredApprovals":0,"interruptedExecutions":0,"auditEntriesDeleted":0}
+```
+
+Each run:
+
+1. **Expires** `PENDING` and `APPROVED` requests past `expiresAt` (with an
+   `APPROVAL_EXPIRED` audit entry, in the same statement).
+2. **Reconciles stale executions:** a call still `EXECUTING` 10 minutes after it
+   was claimed (the process stopped mid-call) becomes `FAILED` with outcome
+   `OUTCOME_UNKNOWN`. It is never retried.
+3. **Applies audit retention** when `AUDIT_RETENTION_DAYS` is set: deletes older
+   entries in batches of 5,000 (at most 100,000 per run). `auditEntriesDeleted` is
+   `null` when retention is off.
+
+It **never executes an approved call**; approved calls run only when their agent
+claims them. Runs are idempotent, so retries and overlaps are harmless.
+
+**Authentication.** A dedicated `MAINTENANCE_TOKEN` (`openssl rand -base64 48`;
+it must differ from the other secrets), compared in constant time. Admin sessions
+and agent keys are not accepted. The endpoint is rate-limited (10 requests per
+minute per IP) and answers 404 while no token is configured.
+
+**cron-job.org** (free):
+
+1. Create a cron job with URL `https://<your-backend>/api/maintenance/run`, an
+   hourly schedule and request method **POST**.
+2. Under _Advanced → Headers_ add `Authorization: Bearer <MAINTENANCE_TOKEN>`.
+3. Enable failure notifications. A 401 means a wrong token; a 503 means the
+   database was unavailable (details are in the backend logs).
+
+Any scheduler that can send a POST with a header works (GitHub Actions, a system
+cron with `curl`). Keep the token in the scheduler's secret store.
+
+## Deployment
+
+Reference deployment on free tiers: **Neon** (PostgreSQL), **Render** (backend
+API and demo MCP server, Docker) and **Vercel** (dashboard). Nothing here
+provisions paid resources; check each provider's current free-tier limits.
+
+### 1. Database (Neon)
+
+1. Create a project and database. Copy the **direct** (non-pooled) connection
+   string, with `sslmode=require`. The backend sets the session time zone through
+   a startup option that connection poolers may reject; with a single backend
+   instance, direct connections (pool of 10) are sufficient.
+2. Apply migrations **from your machine or CI**, never from the runtime image
+   (which does not contain the Prisma CLI):
+
+   ```bash
+   cd backend
+   npm ci
+   DATABASE_URL='postgresql://…?sslmode=require' npm run db:deploy
+   DATABASE_URL='postgresql://…?sslmode=require' npm run db:status
+   ```
+
+   `prisma migrate deploy` only applies committed migrations that have not run
+   yet; it never resets data. Run it before each backend release that adds a
+   migration. Alternatively, build the `migrate` stage of `backend/Dockerfile`
+   and run it once with `DATABASE_URL` set.
+
+3. Do **not** run `npm run db:seed` against production (it refuses when
+   `NODE_ENV=production`, and its demo server URL is a loopback address).
+
+### 2. Demo MCP server (Render, optional)
+
+Create a **Web Service** from this repository: runtime **Docker**, root directory
+`examples/demo-mcp-server`, plan **Free**, health check path `/health`. Set
+`DEMO_MCP_TOKEN` to a random value (`openssl rand -hex 32`); the server refuses to
+start on a public interface without one. Note its URL,
+`https://<demo>.onrender.com/mcp`.
+
+### 3. Backend (Render)
+
+Create a **Web Service**: runtime **Docker**, root directory `backend`, plan
+**Free**, health check path `/health`. `render.yaml` describes both services as a
+Blueprint; secrets in it are `sync: false`, so Render prompts for them.
+
+The image is multi-stage: it builds with the full dependency set, then installs
+runtime packages only (`npm ci --omit=dev --omit=optional --ignore-scripts`), so
+the Prisma CLI and its advisory chain are not shipped. It runs as the
+unprivileged `node` user.
+
+Environment (see [Configuration](#configuration) for details):
+
+| Variable                             | Value                                                                      |
+| ------------------------------------ | -------------------------------------------------------------------------- |
+| `NODE_ENV`                           | `production` (keeps the full SSRF policy; loopback exemptions refused)     |
+| `HOST`                               | `0.0.0.0`                                                                  |
+| `TRUST_PROXY`                        | `1` (Render's proxy sets `X-Forwarded-For`; check client IPs in the logs)  |
+| `CORS_ORIGINS`                       | `https://<your-project>.vercel.app`                                        |
+| `DATABASE_URL`                       | Neon direct connection string (`sslmode=require`)                          |
+| `JWT_SECRET`                         | `openssl rand -base64 48`                                                  |
+| `CREDENTIAL_ENCRYPTION_KEY`          | `openssl rand -base64 32` (back it up; losing it loses stored credentials) |
+| `ADMIN_BOOTSTRAP_TOKEN`              | `openssl rand -base64 48`; **remove after creating the first admin**       |
+| `OPENROUTER_API_KEY`                 | Optional; enables the playground                                           |
+| `OPENROUTER_MODEL`                   | Optional; default `anthropic/claude-haiku-5.5`                             |
+| `PLAYGROUND_MAX_MODEL_CALLS_PER_DAY` | Optional; default `300`                                                    |
+| `MAINTENANCE_TOKEN`                  | `openssl rand -base64 48`, for the scheduler                               |
+| `AUDIT_RETENTION_DAYS`               | Optional, e.g. `90`                                                        |
+
+Never set `MCP_DEV_LOOPBACK_ORIGINS` in production; startup fails if you do.
+Render injects `PORT`; the server reads it.
+
+### 4. Dashboard (Vercel)
+
+Import the repository, set **Root Directory** to `frontend` (framework: Vite;
+`frontend/vercel.json` adds the single-page-app rewrite and security headers),
+and set one environment variable:
+
+| Variable            | Value                            |
+| ------------------- | -------------------------------- |
+| `VITE_API_BASE_URL` | `https://<backend>.onrender.com` |
+
+It is embedded in the public bundle, so it must never be a secret. Add the Vercel
+URL to the backend's `CORS_ORIGINS` and redeploy the backend.
+
+### 5. First run
+
+1. Open the landing page, select **Open console**, choose first-time setup and
+   create the administrator with the bootstrap token. Then **delete
+   `ADMIN_BOOTSTRAP_TOKEN`** on Render.
+2. Register the demo server (URL from step 2, authentication **Bearer** with the
+   `DEMO_MCP_TOKEN` value), create an agent, and add the demo policies from
+   [End-to-end demo](#end-to-end-demo).
+3. Configure the maintenance schedule ([Scheduled maintenance](#scheduled-maintenance)).
+
+### Protecting a public demo
+
+- **No shared administrator account.** Never publish admin credentials; the
+  playground and every management route require an admin session. Show the
+  product with screenshots, the browser-demo recording or a guided session.
+- **The OpenRouter key stays on the backend.** It is read from the environment,
+  sent only to OpenRouter and never returned, logged or bundled. Only signed-in
+  administrators can trigger model requests, which are bounded per turn, per
+  minute and per day (`PLAYGROUND_MAX_MODEL_CALLS_PER_DAY`). Also set a credit
+  limit on the OpenRouter key itself.
+- **Execution workloads are bounded:** per-IP and per-agent rate limits on
+  `/mcp`, concurrency limits for authorization and upstream calls, at most 20
+  pending approvals per agent, and size and time limits on every upstream call.
+- **Frontend configuration is public.** Only `VITE_API_BASE_URL` exists; the
+  backend never sends secrets to the browser.
+
+## Security model and limitations
+
+**Trust boundaries.** Agents and models are untrusted: they authenticate with
+per-agent keys and can only reach tools their policies allow. Upstream MCP
+servers are untrusted: their tool lists, schemas and results are size-, depth-
+and time-limited, never rendered as HTML, and treated as data. Administrators are
+trusted. PostgreSQL enforces the approval lifecycle and audit immutability
+independently of the application.
+
+**Guarantees.**
+
+- A `DENY`ed or unknown tool is never sent upstream; neither is a call held for
+  approval until its agent claims it after approval.
+- An approved call runs at most once, with exactly the approved arguments
+  (hash-bound), and never after expiry.
+- Secrets are never stored or returned in plaintext: agent keys are hashed,
+  upstream credentials are encrypted, the OpenRouter key never leaves the backend.
+- Production refuses private, loopback and reserved upstream addresses (checked
+  after DNS resolution, connection pinned, redirects refused).
+
+**Honest limitations.**
+
+- **Single administrator, single instance.** No multi-admin roles, password
+  change or MFA. Rate limits, concurrency limits, the AI budget and playground
+  sessions are per process and in memory; running several instances multiplies
+  the limits, and a restart clears playground sessions.
+- **Dashboard sessions are memory-only.** A page reload signs the administrator
+  out (deliberately: no token in storage or cookies).
+- **Best-effort audit writes** for non-approval events: a database failure at
+  the wrong moment can lose an entry (see [Audit log](#audit-log-and-statistics)).
+- **Outcome-unknown calls.** A call that times out after being sent may or may
+  not have run upstream; GateMCP records `OUTCOME_UNKNOWN` and never retries.
+- **Tool results go to the model.** In the playground, upstream results and tool
+  descriptions are sent to OpenRouter, and prompt injection inside tool output
+  can still influence the model's next request (which remains subject to policy).
+- **No end-to-end test suite** is committed; the browser walkthrough uses a
+  real model and is run manually.
+- **Free-tier hosting** sleeps when idle; the first request after a pause is slow,
+  and in-memory state (playground sessions, demo-server data) is lost.
+- **Known dependency advisory** in the Prisma CLI (build-time only), below.
+
 ## Known dependency advisories
 
 `npm audit` currently reports **3 high-severity findings** in the backend. All
@@ -1076,7 +1444,7 @@ on it. The project does **not** claim to be free of known vulnerabilities.
    - Run migrations (`prisma migrate deploy`) from the build or CI environment,
      not from the runtime image.
 
-   Full deployment instructions follow in the release stage.
+   The backend `Dockerfile` does exactly this; see [Deployment](#deployment).
 
 2. **Never run the Prisma CLI on untrusted input:** schemas, config files or CLI
    arguments.
@@ -1087,4 +1455,4 @@ on it. The project does **not** claim to be free of known vulnerabilities.
 
 ## License
 
-No license has been chosen yet.
+[MIT](LICENSE)

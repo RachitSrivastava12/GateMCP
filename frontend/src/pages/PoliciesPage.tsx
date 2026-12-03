@@ -252,7 +252,7 @@ function CreatePolicyDialog({
             description="Grant an agent access to a tool. Anything without a matching policy is denied."
           />
           <DialogBody className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field id="policy-agent" label="Agent" error={errors.agentId}>
                 <EntitySelect
                   id="policy-agent"
@@ -286,7 +286,7 @@ function CreatePolicyDialog({
             />
             <fieldset className="space-y-1.5">
               <legend className="mb-1.5 text-[13px] font-medium">Action</legend>
-              <div className="grid gap-2 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 {ACTIONS.map((a) => (
                   <label
                     key={a}
@@ -606,7 +606,7 @@ export function PoliciesPage() {
                 {list.map((policy) => (
                   <TableRow key={policy.id}>
                     <TableCell>
-                      <p className="font-medium">{policy.agent.name}</p>
+                      <p className="font-medium whitespace-nowrap">{policy.agent.name}</p>
                       {policy.agent.status !== 'ACTIVE' && (
                         <p className="text-xs text-muted-foreground">
                           {humanize(policy.agent.status)}

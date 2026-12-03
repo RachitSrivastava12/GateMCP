@@ -22,13 +22,22 @@ export const INTERRUPTED_MESSAGE =
  * FAILED with outcome OUTCOME_UNKNOWN. Each transition and its audit entry
  * are written by one statement, so they commit together.
  */
+export interface SweepResult {
+  expired: number;
+  interrupted: number;
+}
+
+/**
+ * Never executes anything: approved calls run only when their agent claims
+ * them. Returns the number of rows changed, or null if the sweep failed.
+ */
 export async function sweepApprovals(
   db: Database,
   logger: Logger,
   staleExecutionMs: number,
-): Promise<void> {
+): Promise<SweepResult | null> {
   try {
-    await db.$executeRaw`
+    const expired = await db.$executeRaw`
       WITH expired AS (
         UPDATE "ApprovalRequest"
         SET "status" = 'EXPIRED', "updatedAt" = now()
@@ -42,7 +51,7 @@ export async function sweepApprovals(
       FROM expired e
       LEFT JOIN "Agent" a ON a."id" = e."agentId"
       LEFT JOIN "McpServer" s ON s."id" = e."serverId"`;
-    await db.$executeRaw`
+    const interrupted = await db.$executeRaw`
       WITH stale AS (
         UPDATE "ApprovalRequest"
         SET "status" = 'FAILED', "completedAt" = now(), "executionOutcome" = 'OUTCOME_UNKNOWN',
@@ -61,10 +70,12 @@ export async function sweepApprovals(
       FROM stale e
       LEFT JOIN "Agent" a ON a."id" = e."agentId"
       LEFT JOIN "McpServer" s ON s."id" = e."serverId"`;
+    return { expired, interrupted };
   } catch (error) {
     // Reads still treat an overdue request as expired: every transition
     // re-checks expiresAt against now().
     logger.warn('Approval sweep failed', serializeError(error));
+    return null;
   }
 }
 

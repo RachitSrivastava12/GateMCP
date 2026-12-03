@@ -20,8 +20,15 @@ export const ARGUMENT_LIMITS = {
   maxPatternLength: 1_000,
   maxArgumentBytes: 64 * 1024,
   maxArgumentDepth: 64,
-  /** CPU budget for compiling the schema and for validating, each. */
-  timeoutMs: 100,
+  /**
+   * Wall-clock budgets (Node vm timeouts) for compiling the schema and for
+   * validating the arguments. Compilation runs no regular expressions and is
+   * already bounded by the size, depth and node limits above; its budget only
+   * stops pathological code generation, so it leaves room for a slow or
+   * shared CPU. Validation is where ReDoS and exponential recursion happen.
+   */
+  compileTimeoutMs: 1_000,
+  validateTimeoutMs: 250,
 } as const;
 
 /**
@@ -187,10 +194,10 @@ function deepFreeze<T>(value: T): T {
  */
 const sandbox = vm.createContext(Object.create(null) as object);
 const runTask = new vm.Script('task()');
-function withDeadline<T>(task: () => T): T {
+function withDeadline<T>(task: () => T, timeout: number): T {
   (sandbox as { task?: () => T }).task = task;
   try {
-    return runTask.runInContext(sandbox, { timeout: ARGUMENT_LIMITS.timeoutMs }) as T;
+    return runTask.runInContext(sandbox, { timeout }) as T;
   } catch (error) {
     if ((error as { code?: unknown }).code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw new TimedOut();
     throw error;
@@ -220,6 +227,19 @@ const AJV_OPTIONS: Options = {
   messages: true,
   logger: false,
 };
+
+/**
+ * Warm-up: the first compile per dialect pays one-time costs (meta-schema
+ * setup, JIT) several times the steady-state cost. Paying them at startup,
+ * outside any deadline, keeps the first real tool call from timing out.
+ */
+for (const dialect of Object.values(DIALECTS)) {
+  const warm = new dialect(AJV_OPTIONS).compile({
+    type: 'object',
+    properties: { a: { type: 'string', pattern: '^a' } },
+  });
+  warm({ a: 'a' });
+}
 
 /**
  * Generic per-keyword messages; Ajv's own messages can quote schema values,
@@ -291,7 +311,10 @@ export function validateToolArguments(
     const dialect =
       DIALECTS[(declared ?? 'https://json-schema.org/draft/2020-12/schema').replace(/#$/, '')];
     if (!dialect) throw new UnsupportedSchema('Unsupported $schema dialect');
-    validate = withDeadline(() => new dialect(AJV_OPTIONS).compile(schema));
+    validate = withDeadline(
+      () => new dialect(AJV_OPTIONS).compile(schema),
+      ARGUMENT_LIMITS.compileTimeoutMs,
+    );
   } catch (error) {
     if (error instanceof TimedOut) {
       return fail('VALIDATION_TIMEOUT', 'The tool schema is too complex to compile');
@@ -307,7 +330,7 @@ export function validateToolArguments(
   const frozen = deepFreeze(copy);
   let outcome: unknown;
   try {
-    outcome = withDeadline((): unknown => validate(frozen));
+    outcome = withDeadline((): unknown => validate(frozen), ARGUMENT_LIMITS.validateTimeoutMs);
   } catch (error) {
     if (error instanceof TimedOut) {
       return fail('VALIDATION_TIMEOUT', 'Validating the arguments took too long');

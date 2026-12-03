@@ -130,9 +130,10 @@ function BootstrapForm({ onDone }: { onDone: (email: string) => void }) {
   return (
     <form onSubmit={submit} className="space-y-4" noValidate>
       <p className="text-[13px] text-muted-foreground">
-        Create the first administrator. Requires the server&apos;s{' '}
-        <code className="rounded bg-white/5 px-1 font-mono text-xs">ADMIN_BOOTSTRAP_TOKEN</code>;
-        this works only once.
+        First-time setup is for the operator of this self-hosted instance, not public registration.
+        Enter the token configured as{' '}
+        <code className="rounded bg-white/5 px-1 font-mono text-xs">ADMIN_BOOTSTRAP_TOKEN</code> in
+        your backend environment. This works only once.
       </p>
       <Field id="bootstrap-token" label="Bootstrap token">
         <Input
@@ -213,24 +214,14 @@ export function LoginPage() {
   const [tab, setTab] = useState('signin');
   const [email, setEmail] = useState('');
   return (
-    <div className="relative flex min-h-dvh items-center justify-center overflow-hidden px-4 py-10">
-      <div
-        className="bg-grid pointer-events-none absolute inset-0 [mask-image:radial-gradient(ellipse_at_center,black_20%,transparent_70%)]"
-        aria-hidden="true"
-      />
-      <div
-        className="pointer-events-none absolute top-[-20%] left-1/2 h-[480px] w-[720px] -translate-x-1/2 rounded-full bg-[oklch(0.55_0.2_285/22%)] blur-[120px]"
-        aria-hidden="true"
-      />
-      <div className="relative w-full max-w-[400px] animate-in fade-in-0 slide-in-from-bottom-2 duration-500">
+    <div className="relative flex min-h-dvh items-center justify-center px-4 py-10">
+      <div className="relative w-full max-w-[420px]">
         <div className="mb-8 flex flex-col items-center text-center">
-          <Logo compact className="mb-5 scale-125" />
-          <h1 className="text-2xl font-semibold tracking-tight">Sign in to GateMCP</h1>
-          <p className="mt-1.5 text-sm text-muted-foreground">
-            Security and approval gateway for AI agent tool calls
-          </p>
+          <Logo className="mb-7" />
+          <h1 className="text-[26px] font-semibold tracking-[-0.04em]">Sign in to GateMCP</h1>
+          <p className="mt-1.5 text-sm text-muted-foreground">The control layer for AI agents.</p>
         </div>
-        <div className="rounded-xl border bg-card/80 p-6 shadow-2xl shadow-black/40 backdrop-blur">
+        <div className="rounded-lg border bg-card p-6">
           <Tabs value={tab} onValueChange={setTab}>
             <TabsList className="mb-5 grid w-full grid-cols-2">
               <TabsTrigger value="signin">Sign in</TabsTrigger>
@@ -255,7 +246,7 @@ export function LoginPage() {
               key={text}
               className="flex items-center justify-center gap-2 text-xs text-muted-foreground"
             >
-              <Icon className="size-3.5 text-primary" aria-hidden="true" />
+              <Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
               {text}
             </li>
           ))}

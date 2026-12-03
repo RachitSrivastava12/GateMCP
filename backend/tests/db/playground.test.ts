@@ -164,9 +164,12 @@ describe('AI playground', () => {
       ),
       text('Listed customers; delete was denied; export ran after approval.'),
     );
-    const { mcp, apiKey, startSession, send, resume, settled, decide } = await setup(model);
+    const { mcp, agent, apiKey, startSession, send, resume, settled, decide } = await setup(model);
 
     const session = await startSession();
+    // The playground authenticates the agent key, so it counts as agent usage.
+    const used = await db.agent.findUniqueOrThrow({ where: { id: agent.id } });
+    expect(used.lastUsedAt).not.toBeNull();
     // Denied tools are offered to the model only because the session asked for it.
     expect(session.tools).toEqual(
       expect.arrayContaining([

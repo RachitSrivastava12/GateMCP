@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import { getAgentApproval, sweepApprovals } from '../approvals/approvalService.js';
 import type { Database } from '../db/client.js';
+import { recordAgentUsage } from '../middleware/agentAuth.js';
 import {
   APPROVAL_REQUIRED_META_KEY,
   NOT_AUTHORIZED_META_KEY,
@@ -562,6 +563,7 @@ export function createPlaygroundService(deps: {
       if (agent.status !== 'ACTIVE') {
         throw new HttpError(403, 'AGENT_DISABLED', 'This agent is disabled');
       }
+      await recordAgentUsage(db, logger, agent.id);
       return { id: agent.id, name: agent.name, keyHash };
     },
 

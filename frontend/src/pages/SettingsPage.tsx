@@ -263,7 +263,9 @@ curl -s -X POST ${API_BASE_URL}/api/agent/approvals/$APPROVAL_ID/execute \\
 
         <Tabs defaultValue="claude">
           <TabsList>
-            <TabsTrigger value="claude">Claude Code</TabsTrigger>
+            <TabsTrigger value="claude">
+              <img src="/brands/claude.svg" alt="" className="size-4" /> Claude Code
+            </TabsTrigger>
             <TabsTrigger value="json">JSON config</TabsTrigger>
             <TabsTrigger value="curl">curl</TabsTrigger>
             <TabsTrigger value="approvals">Approval flow</TabsTrigger>
@@ -293,7 +295,7 @@ export function SettingsPage() {
         title="Settings"
         description="Your session, system status and how to connect agents to the gateway."
       />
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <AccountCard />
         <SystemCard />
         <IntegrationCard />
