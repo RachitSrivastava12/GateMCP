@@ -13,6 +13,7 @@ import { createAgentsRouter } from './routes/agents.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createHealthRouter, type DatabaseCheck } from './routes/health.js';
 import { createMcpServersRouter } from './routes/mcpServers.js';
+import { createPoliciesRouter } from './routes/policies.js';
 import { createUpstreamConnector, type UpstreamConnector } from './mcp/upstreamClient.js';
 import { createCredentialCipher } from './security/credentialCipher.js';
 import { createAdminTokenService } from './security/jwt.js';
@@ -81,6 +82,7 @@ export function createApp({
       requireAdmin,
     }),
   );
+  app.use(createPoliciesRouter({ db, logger, requireAdmin }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));

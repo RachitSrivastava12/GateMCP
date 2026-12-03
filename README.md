@@ -9,11 +9,12 @@ tool call is allowed, denied or needs a human's approval, and records what happe
 > (Express API with configuration validation, centralized error handling and a
 > health endpoint; React/Vite/Tailwind frontend that reports backend health), the
 > PostgreSQL schema and persistence layer, administrator authentication with
-> agent API key management, and upstream MCP connectivity (server registration,
-> encrypted credentials, SSRF-protected connection tests and tool discovery). Tool
-> policies, the MCP gateway (agents cannot call upstream tools yet), the approval
-> workflow, audit logging endpoints, the dashboard pages and the AI playground are
-> **not implemented yet**.
+> agent API key management, upstream MCP connectivity (server registration,
+> encrypted credentials, SSRF-protected connection tests and tool discovery), and
+> deterministic tool authorization (policy management, the policy engine and tool
+> argument validation). The MCP gateway (agents cannot call upstream tools yet),
+> the approval workflow, audit logging endpoints, the dashboard pages and the AI
+> playground are **not implemented yet**.
 
 ## Repository layout
 
@@ -197,30 +198,36 @@ All bodies are JSON. Errors have the shape
 `{"error":{"code","message","details?","requestId"}}`. Responses that carry
 credentials are sent with `Cache-Control: no-store`.
 
-| Method & path                       | Auth            | Purpose                                                     |
-| ----------------------------------- | --------------- | ----------------------------------------------------------- |
-| `GET /health`                       | none            | Liveness and database reachability                          |
-| `POST /api/auth/bootstrap`          | bootstrap token | Create the first administrator (one time)                   |
-| `POST /api/auth/login`              | none            | Exchange email + password for an admin session token        |
-| `GET /api/auth/me`                  | admin           | Current administrator                                       |
-| `GET /api/agents?status=`           | admin           | List agents (`ACTIVE` / `DISABLED` filter)                  |
-| `POST /api/agents`                  | admin           | Create an agent; the response includes its API key **once** |
-| `GET /api/agents/:id`               | admin           | Get one agent                                               |
-| `PATCH /api/agents/:id`             | admin           | Update `name` and/or `description`                          |
-| `POST /api/agents/:id/disable`      | admin           | Disable an agent (its key is refused with 403)              |
-| `POST /api/agents/:id/enable`       | admin           | Re-enable an agent                                          |
-| `POST /api/agents/:id/rotate-key`   | admin           | Issue a new key; the old key stops working immediately      |
-| `DELETE /api/agents/:id`            | admin           | Delete an agent (audit history is kept)                     |
-| `GET /api/agent/me`                 | agent key       | Which agent a key belongs to                                |
-| `GET /api/mcp-servers?status=`      | admin           | List upstream MCP servers                                   |
-| `POST /api/mcp-servers`             | admin           | Register a server (name, namespace, url, auth)              |
-| `GET /api/mcp-servers/:id`          | admin           | Get one server                                              |
-| `PATCH /api/mcp-servers/:id`        | admin           | Update `name`, `description`, `url` and/or `auth`           |
-| `POST /api/mcp-servers/:id/disable` | admin           | Disable a server (no outbound traffic while disabled)       |
-| `POST /api/mcp-servers/:id/enable`  | admin           | Re-enable a server                                          |
-| `DELETE /api/mcp-servers/:id`       | admin           | Delete a server (its policies and approvals cascade)        |
-| `POST /api/mcp-servers/:id/test`    | admin           | Connect, initialize and list tools; returns `{ok, ...}`     |
-| `GET /api/mcp-servers/:id/tools`    | admin           | Discover the server's tools and input schemas (live)        |
+| Method & path                                            | Auth            | Purpose                                                       |
+| -------------------------------------------------------- | --------------- | ------------------------------------------------------------- |
+| `GET /health`                                            | none            | Liveness and database reachability                            |
+| `POST /api/auth/bootstrap`                               | bootstrap token | Create the first administrator (one time)                     |
+| `POST /api/auth/login`                                   | none            | Exchange email + password for an admin session token          |
+| `GET /api/auth/me`                                       | admin           | Current administrator                                         |
+| `GET /api/agents?status=`                                | admin           | List agents (`ACTIVE` / `DISABLED` filter)                    |
+| `POST /api/agents`                                       | admin           | Create an agent; the response includes its API key **once**   |
+| `GET /api/agents/:id`                                    | admin           | Get one agent                                                 |
+| `PATCH /api/agents/:id`                                  | admin           | Update `name` and/or `description`                            |
+| `POST /api/agents/:id/disable`                           | admin           | Disable an agent (its key is refused with 403)                |
+| `POST /api/agents/:id/enable`                            | admin           | Re-enable an agent                                            |
+| `POST /api/agents/:id/rotate-key`                        | admin           | Issue a new key; the old key stops working immediately        |
+| `DELETE /api/agents/:id`                                 | admin           | Delete an agent (audit history is kept)                       |
+| `GET /api/agent/me`                                      | agent key       | Which agent a key belongs to                                  |
+| `GET /api/mcp-servers?status=`                           | admin           | List upstream MCP servers                                     |
+| `POST /api/mcp-servers`                                  | admin           | Register a server (name, namespace, url, auth)                |
+| `GET /api/mcp-servers/:id`                               | admin           | Get one server                                                |
+| `PATCH /api/mcp-servers/:id`                             | admin           | Update `name`, `description`, `url` and/or `auth`             |
+| `POST /api/mcp-servers/:id/disable`                      | admin           | Disable a server (no outbound traffic while disabled)         |
+| `POST /api/mcp-servers/:id/enable`                       | admin           | Re-enable a server                                            |
+| `DELETE /api/mcp-servers/:id`                            | admin           | Delete a server (its policies and approvals cascade)          |
+| `POST /api/mcp-servers/:id/test`                         | admin           | Connect, initialize and list tools; returns `{ok, ...}`       |
+| `GET /api/mcp-servers/:id/tools`                         | admin           | Discover the server's tools and input schemas (live)          |
+| `GET /api/policies?agentId=&serverId=&toolName=&action=` | admin           | List tool policies                                            |
+| `POST /api/policies`                                     | admin           | Create a policy (`agentId`, `serverId`, `toolName`, `action`) |
+| `GET /api/policies/:id`                                  | admin           | Get one policy                                                |
+| `PATCH /api/policies/:id`                                | admin           | Change a policy's `action` (its identity is fixed)            |
+| `DELETE /api/policies/:id`                               | admin           | Delete a policy                                               |
+| `POST /api/policies/evaluate`                            | admin           | Dry-run the policy engine for an agent, server and tool       |
 
 Send credentials as `Authorization: Bearer <token>`:
 
@@ -323,6 +330,142 @@ timestamps without an offset, which a non-UTC server would otherwise misread.
 - Malformed JSON and validation errors never echo submitted values.
 - HTTP header and request timeouts on the Node.js server.
 - Database connection and statement timeouts; database invariants as described above.
+
+### Tool authorization
+
+Policies are managed only through the administrator API. Agent API keys are
+refused on every policy route, so no agent can grant itself access.
+
+A policy names an agent, an MCP server (by its UUID, which never changes) and a
+tool, and has an action: `ALLOW`, `DENY` or `REQUIRE_APPROVAL`.
+
+- The tool is either an exact upstream tool name (case-sensitive, 1–128 of
+  `A-Z a-z 0-9 _ - .`) or `*` for every tool on that server. Gateway-namespaced
+  names are not used in policies.
+- Each agent, server and tool combination can have only one policy. A duplicate
+  is refused with `409 POLICY_EXISTS` rather than merged.
+- Only the action can be updated. To point a policy at a different agent, server
+  or tool, delete it and create a new one.
+- A policy may name a tool the server does not (yet) offer. Tool existence is
+  checked when a call is made, not when the policy is created.
+
+**Decision procedure** (`authorizeToolCall` in `backend/src/policy/authorize.ts`;
+the gateway and the playground will both use it):
+
+1. **Malformed input is denied.** This covers an invalid agent or server ID, and a
+   tool name that is `*`, empty, too long or contains other characters
+   (`INVALID_REQUEST`).
+2. **The agent must exist and be `ACTIVE`.** Otherwise the call is denied
+   (`AGENT_NOT_FOUND`, `AGENT_DISABLED`).
+3. **The server must exist and be `ACTIVE`.** Otherwise the call is denied
+   (`SERVER_NOT_FOUND`, `SERVER_DISABLED`).
+4. **Matching policies** are the agent's policies for that server whose tool is the
+   exact tool name or `*`.
+5. **With no match, the call is denied** (`NO_MATCHING_POLICY`). Default deny.
+6. **Otherwise the most restrictive match wins:** `DENY` > `REQUIRE_APPROVAL` >
+   `ALLOW` (`DENIED_BY_POLICY`, `APPROVAL_REQUIRED_BY_POLICY`,
+   `ALLOWED_BY_POLICY`). Specificity does not matter:
+   - A `*` DENY overrides an exact ALLOW.
+   - A `*` REQUIRE_APPROVAL also applies to a tool with an exact ALLOW.
+
+Failure behavior:
+
+- **Errors deny.** Any error during evaluation results in `DENY` with
+  `EVALUATION_FAILED`. This includes:
+  - an unreachable database or any failed query;
+  - an evaluation taking longer than 5 seconds;
+  - a failure while logging the error.
+
+  The error is logged by name only.
+
+- **Structured result.** Every decision returns `action`, `code`, a fixed
+  `reason`, the deciding `policyId` and its `matchedToolName`, plus agent and
+  server name snapshots for audit records.
+- **Only database state is used.** Decisions are never made by an AI model, and
+  nothing is inferred from tool names, descriptions or schemas.
+- **No caching.** Every evaluation reads the current agent, server and policies,
+  so changes apply to the next call.
+
+**Concurrency.**
+
+- The three reads run in one interactive `REPEATABLE READ` transaction, so a
+  decision is based on one consistent snapshot. (Prisma ignores `isolationLevel`
+  for the array form of `$transaction` with the `pg` adapter; a test checks the
+  level actually in effect.)
+- A decision can still be outdated by the time a call executes: a policy can be
+  changed, or an agent or server disabled, in between. The gateway (Stage 6) must
+  therefore evaluate immediately before forwarding each call.
+- Approved calls must be re-authorized immediately before execution, and refused
+  if the outcome is no longer `REQUIRE_APPROVAL`.
+- Even so, a call already in flight is not interrupted by a policy change.
+
+### Tool argument validation
+
+`validateToolArguments(inputSchema, arguments)` in
+`backend/src/policy/toolArguments.ts` checks arguments against the input schema
+of the actual upstream tool, using [Ajv](https://ajv.js.org) 8. Both inputs are
+treated as untrusted.
+
+**Schema dialect.** The schema's `$schema` must be draft-07, 2019-09 or 2020-12.
+Without one, 2020-12 is assumed, as the MCP specification prescribes. The schema
+must be an object schema (`type: "object"`).
+
+**Schema limits.** Unsupported or unsafe schemas are refused with
+`UNSUPPORTED_SCHEMA`:
+
+- **Size:** at most 64 KiB, 32 levels deep and 5,000 nodes; patterns of at most
+  1,000 characters.
+- **References:** only local references (`$ref: "#..."`). Remote, relative,
+  `file:` and URN references are refused before compilation. `$id`, `$anchor`
+  and dynamic or recursive references are refused. Ajv is never given a schema
+  loader, so validation makes no network requests.
+- **Asynchronous schemas:** `$async` is refused. Any validator result other than
+  a plain boolean fails closed.
+- **Every position is checked,** including values of `const`, `enum`, `default`
+  and `examples`. A local `$ref` can point into them, and Ajv then compiles what
+  it finds there.
+- **Conservative check:** keyword-like keys are refused wherever they appear,
+  including a property named `$ref` or `$id` and keys inside default or example
+  data.
+
+**Validation behavior:**
+
+- Unknown keywords are ignored as annotations.
+- `format` is not enforced; it is treated as an annotation.
+- Each validation compiles the schema in its own Ajv instance, so schemas never
+  share state.
+
+**Bounded work.**
+
+- Compiling and validating each run under a 100 ms deadline (Node `vm` timeout).
+  This stops catastrophic regular expressions (ReDoS), exponential recursion
+  through local references and slow compilation (`VALIDATION_TIMEOUT`).
+- Recursion that would never end exhausts the stack and fails closed
+  (`UNSUPPORTED_SCHEMA`). So do schemas too large for Ajv's code generator.
+- **The `vm` module is a watchdog, not a security sandbox.** Ajv and its
+  generated code run in the main process. Safety comes from the structural
+  checks above, and from Ajv running without a schema loader, `$data` or
+  asynchronous validation.
+- **Large schemas may hit the deadline.** Compiling roughly 1,000 properties
+  (about 60 KB) takes longer than 100 ms on a development machine. Such tools
+  currently fail closed with `VALIDATION_TIMEOUT`.
+- Arguments are limited to 64 KiB and 64 levels of nesting
+  (`ARGUMENTS_TOO_LARGE`).
+
+**No mutation.**
+
+- Defaults are not applied, types are not coerced, and additional properties are
+  rejected rather than removed.
+- Arguments must be a plain JSON object. `undefined`, `NaN`, `BigInt`, functions
+  and class instances are rejected (`INVALID_ARGUMENTS`).
+- Validation runs on a canonical-JSON copy, which is deep-frozen and returned
+  with its SHA-256 `argumentsHash`.
+- Callers must execute that returned copy, so the executed arguments are exactly
+  the validated ones. The copy cannot be changed, and later changes to the
+  caller's object do not affect it.
+
+**Error output.** Errors report only a JSON Pointer path and a keyword, with a
+generic message. Argument values are never echoed.
 
 ### Upstream MCP connections
 
