@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { createApp } from './app.js';
 import { ConfigError, loadConfig } from './config/env.js';
+import { createDatabase, pingDatabase } from './db/client.js';
 import { createLogger, serializeError } from './lib/logger.js';
 
 const SHUTDOWN_GRACE_MS = 10_000;
@@ -18,7 +19,8 @@ function main(): void {
   }
 
   const logger = createLogger(config.LOG_LEVEL);
-  const app = createApp({ config, logger });
+  const db = createDatabase(config.DATABASE_URL);
+  const app = createApp({ config, logger, checkDatabase: () => pingDatabase(db) });
   const server = createServer(app);
 
   // Bound how long a client may take to send headers and a full request.
@@ -50,7 +52,13 @@ function main(): void {
     forceExit.unref();
     server.close((error) => {
       if (error) logger.error('Error during shutdown', serializeError(error));
-      process.exit(error ? 1 : 0);
+      db.$disconnect()
+        .catch((disconnectError: unknown) => {
+          logger.error('Error disconnecting from database', serializeError(disconnectError));
+        })
+        .finally(() => {
+          process.exit(error ? 1 : 0);
+        });
     });
     server.closeIdleConnections();
   };

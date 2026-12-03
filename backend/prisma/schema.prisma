@@ -1,0 +1,251 @@
+// GateMCP database schema.
+//
+// Invariants that Prisma cannot express (CHECK constraints, immutability and
+// state-transition triggers) live in the migration SQL and are covered by the
+// database integration tests in tests/db.
+
+generator client {
+  provider               = "prisma-client"
+  output                 = "../src/generated/prisma"
+  moduleFormat           = "esm"
+  importFileExtension    = "js"
+  generatedFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─── Enums ──────────────────────────────────────────────────────────────────
+
+enum AgentStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum McpServerStatus {
+  ACTIVE
+  DISABLED
+}
+
+/// How GateMCP authenticates to an upstream MCP server.
+enum UpstreamAuthType {
+  NONE
+  /// Sends `Authorization: Bearer <credential>`.
+  BEARER
+  /// Sends `<authHeaderName>: <credential>`.
+  CUSTOM_HEADER
+}
+
+enum PolicyAction {
+  ALLOW
+  DENY
+  REQUIRE_APPROVAL
+}
+
+/// Lifecycle of an approval request. Allowed transitions are enforced by a
+/// database trigger:
+///   PENDING   -> APPROVED | REJECTED | EXPIRED
+///   APPROVED  -> EXECUTING | EXPIRED
+///   EXECUTING -> EXECUTED | FAILED
+/// REJECTED, EXPIRED, EXECUTED and FAILED are terminal.
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+  EXECUTING
+  EXECUTED
+  FAILED
+}
+
+enum AuditEventType {
+  TOOL_CALL
+  APPROVAL_REQUESTED
+  APPROVAL_APPROVED
+  APPROVAL_REJECTED
+  APPROVAL_EXPIRED
+  APPROVED_CALL_EXECUTED
+}
+
+enum ExecutionStatus {
+  NOT_EXECUTED
+  SUCCEEDED
+  FAILED
+  TIMED_OUT
+}
+
+enum AuditSource {
+  GATEWAY
+  PLAYGROUND
+  DASHBOARD
+}
+
+// ─── Models ─────────────────────────────────────────────────────────────────
+
+model Admin {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Stored lower-cased; uniqueness is case-insensitive by construction.
+  email        String    @unique @db.VarChar(254)
+  passwordHash String    @db.VarChar(255)
+  lastLoginAt  DateTime? @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime  @updatedAt @db.Timestamptz(3)
+
+  approvalDecisions ApprovalRequest[]
+  auditLogs         AuditLog[]
+}
+
+model Agent {
+  id           String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name         String      @unique @db.VarChar(100)
+  description  String?     @db.VarChar(500)
+  status       AgentStatus @default(ACTIVE)
+  /// Hash of the agent API key. The plaintext key is never stored.
+  apiKeyHash   String      @unique @db.Char(64)
+  /// Non-secret leading characters of the key, shown to help identify it.
+  apiKeyPrefix String      @db.VarChar(32)
+  lastUsedAt   DateTime?   @db.Timestamptz(3)
+  createdAt    DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime    @updatedAt @db.Timestamptz(3)
+
+  policies         ToolPolicy[]
+  approvalRequests ApprovalRequest[]
+  auditLogs        AuditLog[]
+
+  @@index([status])
+}
+
+model McpServer {
+  id             String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name           String           @unique @db.VarChar(100)
+  /// Short identifier used to namespace this server's tools at the gateway.
+  namespace      String           @unique @db.VarChar(32)
+  description    String?          @db.VarChar(500)
+  /// Streamable HTTP endpoint of the upstream MCP server.
+  url            String           @db.VarChar(2048)
+  status         McpServerStatus  @default(ACTIVE)
+  authType       UpstreamAuthType @default(NONE)
+  /// Header name for CUSTOM_HEADER auth. Not secret.
+  authHeaderName String?          @db.VarChar(100)
+
+  // Upstream credential, encrypted with AES-256-GCM. All four columns are set
+  // together or are all NULL (enforced by a CHECK constraint). Plaintext
+  // credentials are never stored.
+  credentialCiphertext Bytes?  @db.ByteA
+  credentialIv         Bytes?  @db.ByteA
+  credentialAuthTag    Bytes?  @db.ByteA
+  /// Identifies the encryption key version, to support key rotation.
+  credentialKeyId      String? @db.VarChar(32)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  policies         ToolPolicy[]
+  approvalRequests ApprovalRequest[]
+  auditLogs        AuditLog[]
+
+  @@index([status])
+}
+
+/// Per-agent, per-server tool permission. `toolName` is an exact upstream tool
+/// name or `*` for every tool on the server. When no policy matches, access is
+/// denied by default.
+model ToolPolicy {
+  id        String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  agentId   String       @db.Uuid
+  serverId  String       @db.Uuid
+  toolName  String       @db.VarChar(255)
+  action    PolicyAction
+  createdAt DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime     @updatedAt @db.Timestamptz(3)
+
+  agent  Agent     @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  server McpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@unique([agentId, serverId, toolName])
+  @@index([serverId])
+}
+
+/// A tool call held for human review. The binding fields (agent, server, tool,
+/// arguments, argumentsHash, expiresAt) are immutable after insert.
+model ApprovalRequest {
+  id            String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  agentId       String         @db.Uuid
+  serverId      String         @db.Uuid
+  toolName      String         @db.VarChar(255)
+  /// Exact arguments the agent submitted; these, and only these, are executed.
+  arguments     Json           @db.JsonB
+  /// SHA-256 (hex) of the canonical JSON encoding of `arguments`.
+  argumentsHash String         @db.Char(64)
+  status        ApprovalStatus @default(PENDING)
+  /// After this instant the request can no longer be approved or executed.
+  expiresAt     DateTime       @db.Timestamptz(3)
+
+  decidedById  String?   @db.Uuid
+  decidedAt    DateTime? @db.Timestamptz(3)
+  decisionNote String?   @db.VarChar(1000)
+
+  /// Set when an execution attempt atomically claims the request.
+  claimedAt    DateTime? @db.Timestamptz(3)
+  completedAt  DateTime? @db.Timestamptz(3)
+  /// Upstream tool result, available to administrators for inspection.
+  result       Json?     @db.JsonB
+  /// Sanitized error description. Never contains credentials.
+  errorMessage String?   @db.VarChar(1000)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  agent     Agent      @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  server    McpServer  @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  decidedBy Admin?     @relation(fields: [decidedById], references: [id], onDelete: SetNull)
+  auditLogs AuditLog[]
+
+  @@index([status, expiresAt])
+  @@index([agentId, status])
+  @@index([serverId])
+  @@index([createdAt])
+}
+
+/// Append-only record of gateway activity. Rows cannot be modified except for
+/// foreign keys being cleared when the referenced record is deleted; the name
+/// snapshots keep history readable afterwards. There are deliberately no
+/// columns for raw tool arguments, results, headers or credentials.
+model AuditLog {
+  id        String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  createdAt DateTime       @default(now()) @db.Timestamptz(3)
+  eventType AuditEventType
+  source    AuditSource
+
+  agentId           String? @db.Uuid
+  agentName         String? @db.VarChar(100)
+  serverId          String? @db.Uuid
+  serverName        String? @db.VarChar(100)
+  toolName          String? @db.VarChar(255)
+  approvalRequestId String? @db.Uuid
+  adminId           String? @db.Uuid
+
+  policyDecision  PolicyAction?
+  /// Machine-readable reason, e.g. NO_MATCHING_POLICY or AGENT_DISABLED.
+  decisionReason  String?         @db.VarChar(64)
+  executionStatus ExecutionStatus @default(NOT_EXECUTED)
+  latencyMs       Int?
+  /// SHA-256 (hex) of the canonical arguments, for correlation without content.
+  argumentsHash   String?         @db.Char(64)
+  errorCode       String?         @db.VarChar(64)
+  /// Sanitized error description. Never contains credentials.
+  errorMessage    String?         @db.VarChar(1000)
+
+  agent           Agent?           @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  server          McpServer?       @relation(fields: [serverId], references: [id], onDelete: SetNull)
+  approvalRequest ApprovalRequest? @relation(fields: [approvalRequestId], references: [id], onDelete: SetNull)
+  admin           Admin?           @relation(fields: [adminId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc), id])
+  @@index([agentId, createdAt])
+  @@index([serverId, createdAt])
+  @@index([eventType, createdAt])
+  @@index([executionStatus, createdAt])
+  @@index([approvalRequestId])
+}

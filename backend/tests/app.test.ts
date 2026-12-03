@@ -4,10 +4,14 @@ import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config/env.js';
 import { createTestLogger } from './helpers/testLogger.js';
 
-function buildApp() {
+function buildApp(checkDatabase: () => Promise<void> = () => Promise.resolve()) {
   const logger = createTestLogger();
-  const config = loadConfig({ NODE_ENV: 'test', CORS_ORIGINS: 'http://localhost:5173' });
-  return { app: createApp({ config, logger }), logger };
+  const config = loadConfig({
+    NODE_ENV: 'test',
+    CORS_ORIGINS: 'http://localhost:5173',
+    DATABASE_URL: 'postgresql://localhost:5432/unused_in_unit_tests',
+  });
+  return { app: createApp({ config, logger, checkDatabase }), logger };
 }
 
 describe('GET /health', () => {
@@ -18,8 +22,25 @@ describe('GET /health', () => {
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toMatch(/application\/json/);
     expect(res.headers['cache-control']).toBe('no-store');
-    expect(res.body).toEqual({ status: 'ok', timestamp: expect.any(String) as string });
+    expect(res.body).toEqual({
+      status: 'ok',
+      timestamp: expect.any(String) as string,
+      database: 'ok',
+    });
     expect(Number.isNaN(Date.parse((res.body as { timestamp: string }).timestamp))).toBe(false);
+  });
+
+  it('returns 503 without driver details when the database is unreachable', async () => {
+    const { app, logger } = buildApp(() =>
+      Promise.reject(new Error('connect ECONNREFUSED postgres://admin:secretpw@db:5432')),
+    );
+    const res = await request(app).get('/health');
+
+    expect(res.status).toBe(503);
+    expect(res.body).toMatchObject({ status: 'unavailable', database: 'unavailable' });
+    expect(res.text).not.toContain('secretpw');
+    expect(res.text).not.toContain('ECONNREFUSED');
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it('sets security headers and a server-generated request ID', async () => {

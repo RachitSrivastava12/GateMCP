@@ -5,16 +5,18 @@ import type { AppConfig } from './config/env.js';
 import type { Logger } from './lib/logger.js';
 import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { requestId } from './middleware/requestId.js';
-import { createHealthRouter } from './routes/health.js';
+import { createHealthRouter, type DatabaseCheck } from './routes/health.js';
 
 export interface AppDependencies {
   config: AppConfig;
   logger: Logger;
+  /** Resolves when the database is reachable; rejects otherwise. */
+  checkDatabase: DatabaseCheck;
 }
 
 export const JSON_BODY_LIMIT = '100kb';
 
-export function createApp({ config, logger }: AppDependencies): Express {
+export function createApp({ config, logger, checkDatabase }: AppDependencies): Express {
   const app = express();
 
   app.disable('x-powered-by');
@@ -33,7 +35,7 @@ export function createApp({ config, logger }: AppDependencies): Express {
   );
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
-  app.use(createHealthRouter());
+  app.use(createHealthRouter(checkDatabase));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));

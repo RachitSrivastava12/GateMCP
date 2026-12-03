@@ -2,6 +2,7 @@
 node_modules/
 
 # Build output
+backend/src/generated/
 dist/
 build/
 coverage/
