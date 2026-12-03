@@ -18,6 +18,7 @@ export const UPSTREAM_ERRORS = {
   REPEATED_CURSOR: 'Tool discovery stopped: the upstream server repeated a pagination cursor',
   TOO_MANY_TOOLS: 'Tool discovery exceeded the tool limit',
   CREDENTIAL_UNAVAILABLE: 'The stored credential could not be decrypted; re-enter it',
+  TOOL_CALL_REJECTED: 'The upstream server rejected the tool call',
 } as const;
 
 export type UpstreamErrorCode = keyof typeof UPSTREAM_ERRORS;

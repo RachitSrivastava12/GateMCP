@@ -481,3 +481,60 @@ describe('review regressions', () => {
     expect(reads).toBe(1);
   });
 });
+
+describe('validation issues never reveal argument keys or values', () => {
+  const SENSITIVE_KEY = 'alice.smith@example.com';
+  const SENSITIVE_VALUE = 'sk_live_9f8e7d';
+
+  it.each([
+    [
+      'a wrong type under a sensitive key',
+      {
+        type: 'object',
+        properties: { owners: { type: 'object', additionalProperties: { type: 'integer' } } },
+      },
+      { owners: { [SENSITIVE_KEY]: SENSITIVE_VALUE } },
+    ],
+    [
+      'a forbidden additional property',
+      { type: 'object', properties: {}, additionalProperties: false },
+      { [SENSITIVE_KEY]: SENSITIVE_VALUE },
+    ],
+    [
+      'a property name that fails propertyNames',
+      { type: 'object', propertyNames: { maxLength: 3 } },
+      { [SENSITIVE_KEY]: SENSITIVE_VALUE },
+    ],
+    [
+      'a missing required property',
+      { type: 'object', required: [SENSITIVE_KEY] },
+      { other: SENSITIVE_VALUE },
+    ],
+  ])('%s', (_label, schema, args) => {
+    const result = validateToolArguments(schema, args);
+    expect(result.valid).toBe(false);
+    if (result.valid) return;
+    expect(result.issues.length).toBeGreaterThan(0);
+    for (const issue of result.issues) {
+      expect(Object.keys(issue).sort()).toEqual(['keyword', 'message']);
+    }
+    const text = JSON.stringify(result);
+    expect(text).not.toContain(SENSITIVE_KEY);
+    expect(text).not.toContain(SENSITIVE_VALUE);
+    expect(text).not.toContain('alice');
+  });
+
+  it('does not echo an arbitrary keyword string from the schema', () => {
+    // Custom keywords never produce errors in Ajv, so the keyword in an issue
+    // is always a standard one; the sanitizer is a second line of defence.
+    const result = validateToolArguments(
+      { type: 'object', properties: { a: { type: 'string' } } },
+      { a: 1 },
+    );
+    expect(result.valid).toBe(false);
+    if (!result.valid)
+      expect(result.issues).toEqual([
+        { keyword: 'type', message: 'Argument does not satisfy the "type" constraint' },
+      ]);
+  });
+});

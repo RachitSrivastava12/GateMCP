@@ -255,7 +255,7 @@ export async function deleteServer(db: Database, id: string): Promise<void> {
 }
 
 /** Builds the connection target, decrypting the credential in memory only. */
-function upstreamTarget(cipher: CredentialCipher, server: McpServer): UpstreamTarget {
+export function upstreamTarget(cipher: CredentialCipher, server: McpServer): UpstreamTarget {
   if (server.authType === 'NONE') return { url: server.url, headers: {} };
   if (
     !server.credentialCiphertext ||

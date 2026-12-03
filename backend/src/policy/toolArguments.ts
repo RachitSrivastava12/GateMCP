@@ -56,9 +56,13 @@ export type ArgumentValidationCode =
   | 'UNSUPPORTED_SCHEMA'
   | 'VALIDATION_TIMEOUT';
 
+/**
+ * One validation failure. Deliberately carries no location: a JSON Pointer
+ * into the arguments is built from their keys, and a key can itself be
+ * sensitive (for example an email address used as a map key). Neither the
+ * argument values nor the keys are ever reported.
+ */
 export interface ArgumentIssue {
-  /** JSON Pointer into the arguments (structure only, never values). */
-  path: string;
   keyword: string;
   message: string;
 }
@@ -217,12 +221,17 @@ const AJV_OPTIONS: Options = {
   logger: false,
 };
 
-/** Generic per-keyword messages; Ajv's own messages can quote schema values. */
+/**
+ * Generic per-keyword messages; Ajv's own messages can quote schema values,
+ * and its instancePath and params can name argument keys, so neither is used.
+ * The keyword comes from the (untrusted) schema, so it is bounded and
+ * restricted to identifier characters.
+ */
 function toIssue(error: ErrorObject): ArgumentIssue {
+  const keyword = /^[A-Za-z$][A-Za-z0-9_$]{0,63}$/.test(error.keyword) ? error.keyword : 'unknown';
   return {
-    path: error.instancePath.slice(0, 200) || '/',
-    keyword: error.keyword,
-    message: `Argument does not satisfy the "${error.keyword}" constraint`,
+    keyword,
+    message: `Argument does not satisfy the "${keyword}" constraint`,
   };
 }
 

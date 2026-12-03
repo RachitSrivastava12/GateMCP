@@ -1,5 +1,6 @@
 import type { Database } from '../db/client.js';
-import type { PolicyAction } from '../generated/prisma/client.js';
+import type { PolicyAction, Prisma } from '../generated/prisma/client.js';
+import type { ConcurrencyLimiter } from '../lib/concurrency.js';
 import { serializeError, type Logger } from '../lib/logger.js';
 
 /** The wildcard policy tool name: every tool on the server. */
@@ -21,20 +22,68 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
  */
 export const EVALUATION_DEADLINE_MS = 5_000;
 
-class EvaluationTimeout extends Error {
+export class EvaluationTimeout extends Error {
   override readonly name = 'EvaluationTimeout';
 }
 
-function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
+export interface SnapshotOptions {
+  /**
+   * Bounds how many snapshots run at once. Waiting for a permit counts
+   * against the deadline. A permit is released only when the transaction
+   * itself settles, never merely because the deadline passed: a timed-out
+   * query keeps its database connection until PostgreSQL finishes or
+   * cancels it, so it must keep counting against the limit until then.
+   */
+  limiter?: ConcurrencyLimiter | undefined;
+}
+
+/**
+ * Runs read-only queries in one interactive REPEATABLE READ transaction, so
+ * they observe a single consistent snapshot. (Prisma applies isolationLevel
+ * to interactive transactions but, verified with the pg adapter, not to the
+ * array form of $transaction.)
+ *
+ * The whole operation, including waiting for a limiter permit, is bounded
+ * by EVALUATION_DEADLINE_MS: Prisma's transaction timeout does not reject
+ * while a query is still pending, so the transaction is raced against the
+ * deadline, and the caller gets an EvaluationTimeout. The abandoned
+ * transaction is NOT assumed to be cancelled; it keeps running (and keeps
+ * its permit) until it settles, and its later outcome is ignored.
+ */
+export async function readSnapshot<T>(
+  db: Database,
+  queries: (tx: Prisma.TransactionClient) => Promise<T>,
+  options: SnapshotOptions = {},
+): Promise<T> {
+  const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
+  const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new EvaluationTimeout('Authorization evaluation timed out'));
-    }, ms);
+      const error = new EvaluationTimeout('Authorization evaluation timed out');
+      controller.abort(error);
+      reject(error);
+    }, EVALUATION_DEADLINE_MS);
   });
-  return Promise.race([promise, timeout]).finally(() => {
+
+  const work = (async () => {
+    const release = await options.limiter?.acquire(controller.signal);
+    try {
+      return await db.$transaction(queries, {
+        isolationLevel: 'RepeatableRead',
+        maxWait: 2_000,
+        timeout: EVALUATION_DEADLINE_MS,
+      });
+    } finally {
+      release?.();
+    }
+  })();
+  // If the deadline wins, a later rejection of the work is ignored.
+  work.catch(() => undefined);
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
     clearTimeout(timer);
-  });
+  }
 }
 
 /** Machine-readable decision codes (fit AuditLog.decisionReason). */
@@ -160,14 +209,17 @@ function decision(
  * policies. Nothing is cached, so every evaluation sees the latest policies.
  * Any failure (invalid input, database error) results in DENY.
  *
- * The three reads run in one REPEATABLE READ transaction so they observe a
- * single consistent snapshot. A decision is only valid at the moment it is
- * made; callers must re-evaluate immediately before executing a call.
+ * The three reads run in one REPEATABLE READ transaction (readSnapshot) so
+ * they observe a single consistent snapshot. A decision is only valid at the
+ * moment it is made; callers must re-evaluate immediately before executing a
+ * call. When the limiter is saturated or the deadline passes, the result is
+ * DENY with EVALUATION_FAILED.
  */
 export async function authorizeToolCall(
   db: Database,
   logger: Logger,
   request: AuthorizationRequest,
+  options: SnapshotOptions = {},
 ): Promise<AuthorizationDecision> {
   if (
     !UUID_PATTERN.test(request.agentId) ||
@@ -178,33 +230,30 @@ export async function authorizeToolCall(
   }
 
   try {
-    // An interactive transaction: Prisma applies isolationLevel to these but
-    // (verified with the pg adapter) not to the array form of $transaction.
-    const transaction = db.$transaction(
-      (tx) =>
-        Promise.all([
-          tx.agent.findUnique({
-            where: { id: request.agentId },
-            select: { name: true, status: true },
-          }),
-          tx.mcpServer.findUnique({
-            where: { id: request.serverId },
-            select: { name: true, status: true },
-          }),
-          tx.toolPolicy.findMany({
-            where: {
-              agentId: request.agentId,
-              serverId: request.serverId,
-              toolName: { in: [request.toolName, ANY_TOOL] },
-            },
-            select: { id: true, toolName: true, action: true },
-          }),
-        ]),
-      { isolationLevel: 'RepeatableRead', maxWait: 2_000, timeout: EVALUATION_DEADLINE_MS },
+    // Sequential: queries in one transaction share one connection, and pg
+    // deprecates issuing a query while another is still running on it.
+    const { agent, server, policies } = await readSnapshot(
+      db,
+      async (tx) => ({
+        agent: await tx.agent.findUnique({
+          where: { id: request.agentId },
+          select: { name: true, status: true },
+        }),
+        server: await tx.mcpServer.findUnique({
+          where: { id: request.serverId },
+          select: { name: true, status: true },
+        }),
+        policies: await tx.toolPolicy.findMany({
+          where: {
+            agentId: request.agentId,
+            serverId: request.serverId,
+            toolName: { in: [request.toolName, ANY_TOOL] },
+          },
+          select: { id: true, toolName: true, action: true },
+        }),
+      }),
+      options,
     );
-    // If the deadline wins, a later rejection of the transaction is ignored.
-    transaction.catch(() => undefined);
-    const [agent, server, policies] = await withDeadline(transaction, EVALUATION_DEADLINE_MS);
 
     const names = { agentName: agent?.name ?? null, serverName: server?.name ?? null };
     if (!agent) return decision('AGENT_NOT_FOUND', 'DENY', names);

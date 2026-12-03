@@ -20,8 +20,9 @@ export function createRequireAgent(deps: { db: Database; logger: Logger }): Requ
       next(HttpError.unauthorized('A valid agent API key is required'));
       return;
     }
+    const keyHash = hashApiKey(key);
     const agent = await deps.db.agent.findUnique({
-      where: { apiKeyHash: hashApiKey(key) },
+      where: { apiKeyHash: keyHash },
       select: { id: true, name: true, status: true },
     });
     if (!agent) {
@@ -49,6 +50,7 @@ export function createRequireAgent(deps: { db: Database; logger: Logger }): Requ
 
     res.removeHeader('WWW-Authenticate');
     res.locals.agent = { id: agent.id, name: agent.name };
+    res.locals.agentKeyHash = keyHash;
     next();
   };
 }

@@ -12,9 +12,10 @@ tool call is allowed, denied or needs a human's approval, and records what happe
 > agent API key management, upstream MCP connectivity (server registration,
 > encrypted credentials, SSRF-protected connection tests and tool discovery), and
 > deterministic tool authorization (policy management, the policy engine and tool
-> argument validation). The MCP gateway (agents cannot call upstream tools yet),
-> the approval workflow, audit logging endpoints, the dashboard pages and the AI
-> playground are **not implemented yet**.
+> argument validation), and the authenticated MCP gateway (agents list and call
+> upstream tools through `POST /mcp`; approval-required calls are recorded as
+> pending). Approving and executing pending calls, audit logging endpoints, the
+> dashboard pages and the AI playground are **not implemented yet**.
 
 ## Repository layout
 
@@ -228,6 +229,7 @@ credentials are sent with `Cache-Control: no-store`.
 | `PATCH /api/policies/:id`                                | admin           | Change a policy's `action` (its identity is fixed)            |
 | `DELETE /api/policies/:id`                               | admin           | Delete a policy                                               |
 | `POST /api/policies/evaluate`                            | admin           | Dry-run the policy engine for an agent, server and tool       |
+| `POST /mcp`                                              | agent key       | MCP gateway (Streamable HTTP): `tools/list` and `tools/call`  |
 
 Send credentials as `Authorization: Bearer <token>`:
 
@@ -255,8 +257,8 @@ Responses report `authType`, `authHeaderName` and `hasCredential`; the credentia
 and its ciphertext are never returned. The `namespace` cannot be changed after
 creation. Only Streamable HTTP servers are supported.
 
-Tools are discovered live on each request and not stored. Discovery is for
-administrators only; agents cannot execute upstream tools until the gateway stage.
+Tools are discovered live on each request and not stored. These routes are for
+administrators; agents reach upstream tools only through the gateway (`POST /mcp`).
 
 Upstream failures use stable codes prefixed with `UPSTREAM_`:
 
@@ -269,6 +271,59 @@ Upstream failures use stable codes prefixed with `UPSTREAM_`:
 `/tools` returns these as HTTP errors: 502 in general, 504 for timeouts and 409
 when the stored credential cannot be decrypted. `/test` always answers 200, with
 `{"result":{"ok":false,"error":{…}}}` on failure.
+
+### Connecting an MCP client to the gateway
+
+The gateway is a Streamable HTTP MCP endpoint at `POST /mcp`, authenticated with
+an agent API key. Any MCP client that supports Streamable HTTP and custom headers
+can use it, for example:
+
+```json
+{
+  "mcpServers": {
+    "gatemcp": {
+      "type": "http",
+      "url": "http://127.0.0.1:4000/mcp",
+      "headers": { "Authorization": "Bearer gmcp_…" }
+    }
+  }
+}
+```
+
+- **Tool names** are `<server namespace>__<upstream tool name>`, for example
+  `remote_crm__get_customer`.
+- **`tools/list`** returns, for every active server, only the tools for which the
+  agent's policies produce `ALLOW` or `REQUIRE_APPROVAL`. Each tool's `_meta`
+  has `"gatemcp/approvalRequired": true|false`.
+- **`tools/call`** returns the upstream tool's result unchanged (content,
+  structured content and `isError`; the upstream result's own `_meta` is
+  dropped). When GateMCP does not execute a call, or cannot relay its result, it
+  returns `isError: true` with a notice in the result's
+  `_meta["gatemcp/notice"]`, copied to `structuredContent.gatemcp` and the
+  text content. Only `_meta["gatemcp/notice"]` is authoritative: an upstream
+  result can imitate `structuredContent.gatemcp`, but never carries
+  result-level `_meta`.
+
+  | `status`           | Meaning                                                                                               |
+  | ------------------ | ----------------------------------------------------------------------------------------------------- |
+  | `DENIED`           | Refused by authorization. Nothing was sent upstream.                                                  |
+  | `PENDING_APPROVAL` | Recorded for human approval, with `approvalRequestId` and `expiresAt`. Not executed.                  |
+  | `NOT_EXECUTED`     | Not sent: invalid arguments, unknown tool, gateway busy, or a failure before dispatch.                |
+  | `OUTCOME_UNKNOWN`  | The call was sent and then failed (for example a timeout). It may or may not have run; never retried. |
+  | `RESULT_WITHHELD`  | The tool ran, but its result was not relayed (see below). Never retried.                              |
+
+  Codes include `TOOL_NOT_AVAILABLE`, `DENIED_BY_POLICY`, `AGENT_NOT_AUTHORIZED`,
+  `AUTHORIZATION_UNAVAILABLE`, `POLICY_CHANGED`, `SERVER_CONFIGURATION_CHANGED`,
+  `APPROVAL_REQUIRED`, `APPROVAL_QUOTA_EXCEEDED`, `INVALID_ARGUMENTS`,
+  `TOOL_NOT_FOUND`, `GATEWAY_BUSY`, `CLIENT_DISCONNECTED`,
+  `RESULT_CONTAINS_CREDENTIAL`, `RESULT_TOO_DEEP` and the `UPSTREAM_*` codes
+  above.
+
+- **Transport:** stateless (no `Mcp-Session-Id`), JSON responses, exactly one
+  JSON-RPC message per request. Batches, other content types, `GET` (standalone
+  SSE stream) and `DELETE` are refused.
+- Pending approvals cannot be approved or executed yet; that is the approval
+  workflow stage.
 
 ## Data model
 
@@ -393,11 +448,17 @@ Failure behavior:
   for the array form of `$transaction` with the `pg` adapter; a test checks the
   level actually in effect.)
 - A decision can still be outdated by the time a call executes: a policy can be
-  changed, or an agent or server disabled, in between. The gateway (Stage 6) must
-  therefore evaluate immediately before forwarding each call.
+  changed, or an agent or server disabled, in between. The gateway therefore
+  evaluates again immediately before forwarding each call (see below).
 - Approved calls must be re-authorized immediately before execution, and refused
-  if the outcome is no longer `REQUIRE_APPROVAL`.
+  if the outcome is no longer `REQUIRE_APPROVAL` (approval workflow stage).
 - Even so, a call already in flight is not interrupted by a policy change.
+- **Bounded concurrency.** At most 8 evaluations (snapshots) run at once per
+  process, with up to 64 waiting; waiting counts against the 5 s deadline, and a
+  full queue or an expired wait denies with `EVALUATION_FAILED`. A query that
+  outlives the deadline is **not** assumed to be cancelled: it keeps its permit
+  (and its database connection) until it actually finishes, so abandoned queries
+  cannot pile up beyond the limit.
 
 ### Tool argument validation
 
@@ -464,8 +525,118 @@ must be an object schema (`type: "object"`).
   the validated ones. The copy cannot be changed, and later changes to the
   caller's object do not affect it.
 
-**Error output.** Errors report only a JSON Pointer path and a keyword, with a
-generic message. Argument values are never echoed.
+**Error output.** Each issue reports only the failing keyword and a generic
+message. Argument values are never echoed, and neither are argument keys: the
+location (JSON Pointer) of a failure is deliberately omitted, because it is built
+from the argument's keys and a key can itself be sensitive (for example an email
+address used as a map key).
+
+### MCP gateway execution pipeline
+
+`backend/src/gateway/gatewayService.ts`. For every `tools/call`:
+
+1. **Authenticate** the agent API key (`requireAgent`) and apply rate limits:
+   600 requests per minute per client IP (counted before authentication) and 120
+   per minute per agent.
+2. **Resolve** the name to exactly one registered server. A name two servers could
+   both produce (a namespace ending in `_`) is refused and never offered.
+3. **Authorize** with the policy engine. A denied call stops here; nothing is sent
+   upstream.
+4. **Fetch the tool's current input schema** from the upstream server (live, no
+   cache) and **validate** the arguments. The 100 ms compile and validation budgets
+   are unchanged and there is no compiled-validator cache.
+5. **`REQUIRE_APPROVAL`:** recheck (below), then store a `PENDING` approval request
+   with the validated arguments and their hash. The stored arguments are read back
+   and re-hashed in the same transaction; any difference rolls the insert back.
+   The call is **never executed** by the gateway, even if the policy changes to
+   `ALLOW` meanwhile (that is refused as `POLICY_CHANGED`).
+   - **Quota:** an agent may have at most 20 unexpired `PENDING` requests
+     (`APPROVAL_QUOTA_EXCEEDED` beyond that). The count and the insert run in one
+     transaction under a per-agent PostgreSQL advisory lock, so concurrent
+     requests cannot exceed the quota.
+6. **`ALLOW`:** take an upstream permit, open the upstream session, and then,
+   inside it and immediately before writing `tools/call`, **recheck**:
+   - the policy engine still returns exactly the original action;
+   - the API key that authenticated this request is still this agent's, and the
+     agent is active (a rotated, deleted or disabled key is refused);
+   - the server is active and its URL, authentication settings, encrypted
+     credential and `updatedAt` are unchanged from the row the schema was read
+     from.
+7. **Execute once** with the frozen, validated copy of the arguments. Its canonical
+   JSON is re-hashed and compared with the validation hash right before sending;
+   a mismatch (or unfrozen arguments) is refused without contacting the server.
+8. **Inspect the result** before relaying it (below), then **record** an
+   `AuditLog` entry (decision, reason, status, latency, arguments hash, fixed
+   error text; never arguments or results).
+
+**Guarantees and limits.**
+
+- Every Stage 4 outbound protection applies to tool calls: SSRF checks and address
+  pinning on every request, no redirects, the 10 s header and 15 s operation
+  deadlines, 2 MiB response limit, and fresh sessions without keep-alive.
+- **No automatic retries,** anywhere in the gateway or the connector. A failure
+  after dispatch is reported as `OUTCOME_UNKNOWN`; GateMCP does not claim
+  exactly-once execution.
+- **Bounded upstream work:** at most 16 upstream sessions at once per process, with
+  up to 64 waiting for at most 5 s; beyond that the answer is `GATEWAY_BUSY`.
+- **No enumeration:** an unknown server, a disabled server and a tool without a
+  policy all produce the same `TOOL_NOT_AVAILABLE` answer. The audit log keeps
+  the precise reason.
+- **Untrusted upstream text:** tool descriptions are truncated to 2,000
+  characters, and upstream `annotations` (such as `readOnlyHint`) are not relayed,
+  so a client cannot be misled into skipping its own confirmation.
+- **Errors** sent to agents are fixed strings. Unexpected exceptions become a
+  generic JSON-RPC internal error; their messages are never sent.
+- **Audit writes are best effort.** A failed write is logged and does not change
+  the outcome of the call. It never causes a retry: the result (or notice) of an
+  executed call is still returned once, as tests with a failing audit store
+  confirm.
+- **Client disconnects:** when the agent's HTTP connection closes, the request's
+  MCP server is closed and its signal aborts.
+  - A call that has not been sent yet is cancelled (`CLIENT_DISCONNECTED` in the
+    audit log). This applies during schema discovery, while the upstream session
+    is opening (in-flight requests are aborted), and during the recheck (the
+    open session is still terminated cleanly). No approval request is stored for
+    a disconnected agent, and `tools/list` opens no new upstream sessions.
+  - A call that has already been sent is **not** aborted. It runs to completion
+    or to the 15 s deadline, so that the audit log records its real outcome.
+    Aborting would not undo it.
+  - Permits and sockets are released when the upstream work actually ends.
+- **A remaining window:** the recheck and the dispatch are separate steps, so a
+  change committed between them (milliseconds) is not seen; and a call already
+  sent is not interrupted.
+
+**Forwarding untrusted upstream output.** Results and tool definitions come from
+upstream servers and are relayed to agents. GateMCP applies these checks:
+
+- **Injected credential:** a result whose strings or object keys contain the
+  credential GateMCP injected for that server is withheld (`RESULT_WITHHELD`,
+  code `RESULT_CONTAINS_CREDENTIAL`). The check covers the full header value, the
+  bearer token, and its URL, base64, base64url and hex encodings. A tool
+  definition containing it is not listed. Only counts are logged.
+- **Nesting:** a result or tool definition nested more than 64 levels deep is
+  withheld or not listed (`RESULT_TOO_DEEP`). Such a value would otherwise make
+  JSON serialization of the answer fail after the tool had already run.
+- **Malformed and oversized results:** a result larger than 2 MiB, or one that is
+  not a valid `CallToolResult`, fails as `OUTCOME_UNKNOWN`
+  (`UPSTREAM_RESPONSE_TOO_LARGE` or `UPSTREAM_PROTOCOL_ERROR`). It is not
+  relayed and not retried.
+
+These checks protect against **accidental** credential exposure only. Their limits:
+
+- **Transformed credentials are not recognized.** A credential that is
+  transformed, split, partly encoded, encrypted or compressed (including inside
+  base64 image or resource data) passes through. Use a credential that is long
+  and random; a very short one matches ordinary text and causes results to be
+  withheld.
+- **Other secrets are not detected.** Data the upstream server returns on
+  purpose, including secrets of its own, is relayed as is.
+- **Content is relayed as is.** Text, images, resource links and structured
+  content are not sanitized. They may contain prompt-injection text, misleading
+  instructions or links. Agents and their clients must treat tool output as
+  untrusted.
+- **Notices can be imitated.** An upstream result can imitate
+  `structuredContent.gatemcp`. Rely on `_meta["gatemcp/notice"]` instead.
 
 ### Upstream MCP connections
 
@@ -641,6 +812,11 @@ on it. The project does **not** claim to be free of known vulnerabilities.
    - The server started from it and `/health` reported the database as healthy.
    - `npm audit --omit=dev --omit=optional` reported no findings for that install
      at the time.
+   - Rechecked with the MCP gateway build: the compiled server started from
+     the runtime-only install, `/health` reported the database as healthy, and
+     `/mcp` answered 401 without an API key and 405 to `GET`. A script using only
+     the runtime packages ran the compiled validation, discovery and
+     single-dispatch execution path against an MCP SDK upstream server.
    - `--omit=optional` also drops `pg-cloudflare`, which is used only on
      Cloudflare Workers, not on Node.js.
    - `--ignore-scripts` skips the `postinstall` client generation, which needs

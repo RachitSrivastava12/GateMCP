@@ -1,5 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import type { Database } from '../db/client.js';
+import type { ConcurrencyLimiter } from '../lib/concurrency.js';
 import type { Logger } from '../lib/logger.js';
 import { authorizeToolCall } from '../policy/authorize.js';
 import {
@@ -26,6 +27,7 @@ export function createPoliciesRouter(deps: {
   db: Database;
   logger: Logger;
   requireAdmin: RequestHandler;
+  authorizationLimiter?: ConcurrencyLimiter;
 }): Router {
   const router = Router();
   router.use('/api/policies', deps.requireAdmin, (_req, res, next) => {
@@ -46,7 +48,11 @@ export function createPoliciesRouter(deps: {
   // Registered before /:id so "evaluate" is never parsed as an id.
   router.post('/api/policies/evaluate', async (req, res) => {
     const body = evaluatePolicyBodySchema.parse(req.body);
-    res.json({ decision: await authorizeToolCall(deps.db, deps.logger, body) });
+    res.json({
+      decision: await authorizeToolCall(deps.db, deps.logger, body, {
+        limiter: deps.authorizationLimiter,
+      }),
+    });
   });
 
   router.get('/api/policies/:id', async (req, res) => {

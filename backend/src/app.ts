@@ -3,6 +3,9 @@ import express, { type Express } from 'express';
 import helmet from 'helmet';
 import type { AppConfig } from './config/env.js';
 import type { Database } from './db/client.js';
+import { createGateway } from './gateway/gatewayService.js';
+import { DEFAULT_GATEWAY_LIMITS, type GatewayLimits } from './gateway/limits.js';
+import { createConcurrencyLimiter } from './lib/concurrency.js';
 import type { Logger } from './lib/logger.js';
 import { createRequireAdmin } from './middleware/adminAuth.js';
 import { createRequireAgent } from './middleware/agentAuth.js';
@@ -12,6 +15,7 @@ import { createAgentSelfRouter } from './routes/agentSelf.js';
 import { createAgentsRouter } from './routes/agents.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createHealthRouter, type DatabaseCheck } from './routes/health.js';
+import { createMcpGatewayRouter } from './routes/mcpGateway.js';
 import { createMcpServersRouter } from './routes/mcpServers.js';
 import { createPoliciesRouter } from './routes/policies.js';
 import { createUpstreamConnector, type UpstreamConnector } from './mcp/upstreamClient.js';
@@ -26,6 +30,8 @@ export interface AppDependencies {
   checkDatabase: DatabaseCheck;
   /** Overrides the upstream MCP connector (tests only). */
   connector?: UpstreamConnector;
+  /** Overrides gateway limits (tests only). */
+  gatewayLimits?: Partial<GatewayLimits>;
 }
 
 export const JSON_BODY_LIMIT = '100kb';
@@ -36,6 +42,7 @@ export function createApp({
   db,
   checkDatabase,
   connector,
+  gatewayLimits,
 }: AppDependencies): Express {
   const app = express();
 
@@ -68,6 +75,21 @@ export function createApp({
     config.CREDENTIAL_ENCRYPTION_KEY_ID,
   );
 
+  const upstreamConnector = connector ?? createUpstreamConnector({ policy });
+  const limits: GatewayLimits = { ...DEFAULT_GATEWAY_LIMITS, ...gatewayLimits };
+  // Shared by every authorization evaluation in this process (gateway and
+  // policy dry runs), so they cannot exhaust the database pool.
+  const authorizationLimiter = createConcurrencyLimiter(limits.authorization);
+  const gateway = createGateway({
+    db,
+    logger,
+    cipher,
+    connector: upstreamConnector,
+    authorizationLimiter,
+    upstreamLimiter: createConcurrencyLimiter(limits.upstream),
+    limits,
+  });
+
   app.use(createHealthRouter(checkDatabase));
   app.use(createAuthRouter({ config, db, tokens, requireAdmin }));
   app.use(createAgentsRouter({ db, requireAdmin }));
@@ -78,11 +100,12 @@ export function createApp({
       logger,
       cipher,
       policy,
-      connector: connector ?? createUpstreamConnector({ policy }),
+      connector: upstreamConnector,
       requireAdmin,
     }),
   );
-  app.use(createPoliciesRouter({ db, logger, requireAdmin }));
+  app.use(createPoliciesRouter({ db, logger, requireAdmin, authorizationLimiter }));
+  app.use(createMcpGatewayRouter({ gateway, requireAgent, logger, limits }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));
