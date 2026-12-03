@@ -5,17 +5,13 @@ gateway for AI agents that use [Model Context Protocol](https://modelcontextprot
 tools. It sits between agents and upstream MCP servers, decides whether each
 tool call is allowed, denied or needs a human's approval, and records what happened.
 
-> **Status: early development.** Implemented so far: the application foundation
-> (Express API with configuration validation, centralized error handling and a
-> health endpoint; React/Vite/Tailwind frontend that reports backend health), the
-> PostgreSQL schema and persistence layer, administrator authentication with
-> agent API key management, upstream MCP connectivity (server registration,
-> encrypted credentials, SSRF-protected connection tests and tool discovery), and
-> deterministic tool authorization (policy management, the policy engine and tool
-> argument validation), and the authenticated MCP gateway (agents list and call
-> upstream tools through `POST /mcp`; approval-required calls are recorded as
-> pending). Approving and executing pending calls, audit logging endpoints, the
-> dashboard pages and the AI playground are **not implemented yet**.
+> **Status: early development.** Implemented so far: the application foundation,
+> the PostgreSQL schema and persistence layer, administrator authentication with
+> agent API key management, upstream MCP connectivity (encrypted credentials,
+> SSRF-protected connection tests and tool discovery), deterministic tool
+> authorization, the authenticated MCP gateway (`POST /mcp`), human approvals with
+> audit logging and statistics, and the administrator dashboard. The AI playground
+> and the bundled demo MCP server are **not implemented yet**.
 
 ## Repository layout
 
@@ -121,7 +117,31 @@ cp .env.example .env.local   # optional
 npm run dev                  # http://localhost:5173
 ```
 
-The page shows whether the backend at `VITE_API_BASE_URL` is reachable.
+The dashboard (React, TypeScript, Tailwind CSS, shadcn/ui-style components built on
+Radix, Lucide icons) has these pages:
+
+| Page        | What it does                                                                              |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| Sign in     | Administrator login, plus one-time first-administrator setup with the bootstrap token     |
+| Overview    | Statistics, traffic chart and recent activity from `GET /api/stats` (24h / 7d / 30d)      |
+| MCP servers | Register, edit, test, enable/disable and delete servers; discover tools and input schemas |
+| Agents      | Create, edit, enable/disable, rotate keys and delete agents; new keys are shown once      |
+| Policies    | Create, change and delete policies with a live tool picker; dry-run the policy evaluator  |
+| Approvals   | Review pending requests (exact arguments and hash), approve or reject, inspect outcomes   |
+| Audit logs  | Filterable, paginated audit trail with per-event details                                  |
+| Settings    | Account and session, backend/database health, MCP client configuration snippets           |
+
+Security notes:
+
+- The admin session token is kept **in memory only** (never in localStorage,
+  sessionStorage or cookies). Reloading the page signs you out; a 401 response or
+  token expiry also signs you out and clears all cached data.
+- Approve and reject always send the `argumentsHash` the administrator reviewed, so
+  a decision never applies to different arguments.
+- Tool arguments, results and schemas are untrusted and are always rendered as
+  text, never as HTML. Approval details are not kept in the query cache after the
+  dialog closes.
+- Upstream credentials are write-only in the UI; agent API keys are displayed once.
 
 ## Configuration
 

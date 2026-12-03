@@ -1,98 +1,81 @@
-import { CircleAlert, CircleCheck, LoaderCircle, RefreshCw, ShieldCheck } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import { API_BASE_URL, ApiError, fetchHealth, type HealthResponse } from './lib/api';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { lazy, useState } from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
+import { AuthProvider } from '@/auth/AuthProvider';
+import { useAuth } from '@/auth/session';
+import { AppShell } from '@/components/AppShell';
+import { Toaster } from '@/components/ui/toaster';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { ApiError } from '@/lib/api';
+import { LoginPage } from '@/pages/LoginPage';
 
-type HealthState =
-  { kind: 'loading' } | { kind: 'ok'; data: HealthResponse } | { kind: 'error'; message: string };
+// Pages load on demand; the chart library is only fetched with the overview.
+const OverviewPage = lazy(() =>
+  import('@/pages/OverviewPage').then((m) => ({ default: m.OverviewPage })),
+);
+const ServersPage = lazy(() =>
+  import('@/pages/ServersPage').then((m) => ({ default: m.ServersPage })),
+);
+const AgentsPage = lazy(() =>
+  import('@/pages/AgentsPage').then((m) => ({ default: m.AgentsPage })),
+);
+const PoliciesPage = lazy(() =>
+  import('@/pages/PoliciesPage').then((m) => ({ default: m.PoliciesPage })),
+);
+const ApprovalsPage = lazy(() =>
+  import('@/pages/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage })),
+);
+const AuditPage = lazy(() => import('@/pages/AuditPage').then((m) => ({ default: m.AuditPage })));
+const SettingsPage = lazy(() =>
+  import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
 
-function useBackendHealth() {
-  const [state, setState] = useState<HealthState>({ kind: 'loading' });
-  const [attempt, setAttempt] = useState(0);
+function createQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        staleTime: 10_000,
+        refetchOnWindowFocus: true,
+        // Client errors (4xx) are final; retry network failures and 5xx once.
+        retry: (failureCount, error) =>
+          failureCount < 1 &&
+          !(error instanceof ApiError && error.status !== undefined && error.status < 500),
+      },
+    },
+  });
+}
 
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchHealth(controller.signal)
-      .then((data) => {
-        setState({ kind: 'ok', data });
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        const message = error instanceof ApiError ? error.message : 'Health check failed';
-        setState({ kind: 'error', message });
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [attempt]);
-
-  const retry = useCallback(() => {
-    setState({ kind: 'loading' });
-    setAttempt((n) => n + 1);
-  }, []);
-
-  return { state, retry };
+function AuthenticatedApp() {
+  const { session } = useAuth();
+  if (!session) return <LoginPage />;
+  return (
+    <Routes>
+      <Route element={<AppShell />}>
+        <Route index element={<OverviewPage />} />
+        <Route path="servers" element={<ServersPage />} />
+        <Route path="agents" element={<AgentsPage />} />
+        <Route path="policies" element={<PoliciesPage />} />
+        <Route path="approvals" element={<ApprovalsPage />} />
+        <Route path="audit" element={<AuditPage />} />
+        <Route path="settings" element={<SettingsPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
 }
 
 export default function App() {
-  const { state, retry } = useBackendHealth();
-
+  const [queryClient] = useState(createQueryClient);
   return (
-    <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-8 px-6 py-12">
-      <header className="flex items-center gap-3">
-        <ShieldCheck className="size-7 text-neutral-300" aria-hidden="true" />
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">GateMCP</h1>
-          <p className="text-sm text-neutral-400">
-            Security, policy enforcement and human approval gateway for MCP tools.
-          </p>
-        </div>
-      </header>
-
-      <section
-        aria-labelledby="backend-status-heading"
-        className="rounded-lg border border-neutral-800 bg-neutral-900 p-5"
-      >
-        <div className="flex items-center justify-between gap-4">
-          <h2 id="backend-status-heading" className="text-sm font-medium text-neutral-200">
-            Backend status
-          </h2>
-          <button
-            type="button"
-            onClick={retry}
-            disabled={state.kind === 'loading'}
-            className="inline-flex items-center gap-1.5 rounded-md border border-neutral-700 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-neutral-400 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <RefreshCw className="size-3.5" aria-hidden="true" />
-            Recheck
-          </button>
-        </div>
-
-        <div className="mt-4 text-sm" role="status" aria-live="polite">
-          {state.kind === 'loading' && (
-            <p className="flex items-center gap-2 text-neutral-400">
-              <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-              Checking backend…
-            </p>
-          )}
-          {state.kind === 'ok' && (
-            <p className="flex items-center gap-2 text-emerald-400">
-              <CircleCheck className="size-4" aria-hidden="true" />
-              Healthy
-              <span className="text-neutral-500">
-                · responded at {new Date(state.data.timestamp).toLocaleTimeString()}
-              </span>
-            </p>
-          )}
-          {state.kind === 'error' && (
-            <p className="flex items-center gap-2 text-red-400">
-              <CircleAlert className="size-4" aria-hidden="true" />
-              {state.message}
-            </p>
-          )}
-        </div>
-
-        <p className="mt-4 font-mono text-xs break-all text-neutral-500">{API_BASE_URL}</p>
-      </section>
-    </main>
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider delayDuration={250}>
+        <BrowserRouter>
+          <AuthProvider>
+            <AuthenticatedApp />
+          </AuthProvider>
+        </BrowserRouter>
+        <Toaster />
+      </TooltipProvider>
+    </QueryClientProvider>
   );
 }
